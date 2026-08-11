@@ -1,0 +1,76 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Repo layout
+
+- `mobile/` — the Expo SDK 57 app (React Native 0.86, React 19.2, expo-router, TS strict). The only npm project in the repo.
+- `supabase/` — Supabase CLI project (`project_id = "qaren"`); schema lives entirely in `supabase/migrations/`.
+- `web/` — empty placeholder; a Next.js app is planned here (see the comment in the root `.gitignore`).
+
+## Commands
+
+All npm scripts run from `mobile/`:
+
+```bash
+npm start              # expo start
+npm run ios            # or: android, web
+npm run typecheck      # tsc --noEmit
+npm run lint           # expo lint
+npm run types          # regenerate src/lib/database.types.ts from the LINKED Supabase project
+```
+ship: eas build --profile preview · eas update --branch preview web/: npm run dev · npm run build (from Week 4)
+
+There is no test framework installed — no test runner, no test script, no test files. The check loop is `npm run typecheck && npm run lint`.
+
+Supabase (from the repo root):
+
+```bash
+npx supabase db push   # apply new migrations to the linked project
+npx supabase migration new <name>
+```
+
+After any migration, regenerate types from `mobile/` (`npm run types`). `mobile/src/lib/database.types.ts` is generated — never hand-edit it.
+
+## Data model
+
+Read `supabase/migrations/20260810120000_init_schema.sql` before touching the schema or writing queries; it documents the reasoning. The invariants:
+
+- **Money is integer fils** (1 AED = 100 fils). Percentages are integer basis points (`500` = 5.00%). Never floats.
+- Schema changes only via migration files. Never through the Supabase Studio UI. The UI silently desyncs the database from supabase/migrations/, which is the only reproducible record of the schema.
+- Never edit a migration that has been pushed. Applied migrations are history. Add a new one: npx supabase migration new <name>.
+- **Entity tables vs observation tables.** Entities (`restaurants`, `items`, `listings`, `platforms`) hold stable identity. Observation tables (`price_observations`, `listing_observations`, `offer_observations`) are **append-only**: INSERT a new row with a fresh `captured_at`; never UPDATE or DELETE. The audit trail is the point.
+- **Read through the `current_*` views**, not the raw observation tables: `current_prices`, `current_listings`, `current_offers`. They are `security_invoker = on`, so RLS is evaluated as the calling user — keep that flag on any new view.
+- **`items.canonical_key`** (lowercase-kebab, e.g. `chicken-shawarma-wrap`) is what makes the same dish equal across platforms. Every item needs one; retrofitting is painful.
+- **RLS**: catalogue tables are world-readable (anon included — onboarding precedes auth) and have **no insert policies on purpose**. Catalogue data is entered via Supabase Studio, which uses `service_role` and bypasses RLS. Don't "fix" the missing write policies. `user_profiles`/`user_subscriptions` are owner-scoped; `events`/`comparisons`/`click_outs` are insert-only (clients write, clients can't read back).
+- **Offers**: terms are identity. If an offer's value, min spend, or conditions change, that's a **new `offers` row** — never an update. An offer dies via an `offer_observations` row with `is_live = false`.
+- **`click_outs` is logged before the redirect fires** — analytics must not depend on the deep link succeeding.
+- `comparisons` stores the counterfactual (`default_platform_id`, `recommended_platform_id`, `savings_vs_default_fils`, `oldest_captured_at`) as first-class columns, not buried in jsonb. Keep it that way.
+- After any db push, run npm run types in mobile/. Stale generated types fail silently.
+- `@supabase/supabase-js` is not yet a dependency — no client is wired up in the app.
+
+## Mobile app
+
+- Routes are files under `mobile/src/app/` (expo-router). `_layout.tsx` wraps everything in `ThemeProvider` + `AppTabs`; tabs are declared in `src/components/app-tabs.tsx` using `NativeTabs` from `expo-router/unstable-native-tabs`.
+- Path aliases: `@/*` → `./src/*`, `@/assets/*` → `./assets/*`.
+- `typedRoutes` and `reactCompiler` are enabled in `app.json` — route strings are type-checked, and manual `useMemo`/`useCallback` is usually unnecessary.
+- Styling goes through `src/constants/theme.ts` (`Colors`, `Spacing`, `Fonts`, `BottomTabInset`, `MaxContentWidth`) and the `ThemedText` / `ThemedView` primitives, with `useTheme()` from `src/hooks/use-theme.ts`. Don't hardcode colors or spacing values.
+- Web-specific behavior goes in a `.web.tsx` / `.web.ts` sibling (`app-tabs.web.tsx`, `animated-icon.web.tsx`, `use-color-scheme.web.ts`), not in `Platform.OS` branches inside the native file.
+
+## Stack 
+
+TypeScript everywhere. mobile/: Expo + Expo Router + NativeWind + TanStack Query. web/:    Next.js + Tailwind. data:    Supabase (Postgres/Auth/RLS/Edge Functions) via supabase-js. ship:    EAS Build / Submit / Update. PostHog RN SDK.
+
+
+## Conventions
+- All money in fils (integer). Percentages in basis points (500 = 5.00%). Never floats. Format only at render.
+- The comparison engine lives in mobile/src/lib/compare/ — pure functions, fully unit tested, no React Native or Supabase imports.
+- NativeWind classes only in mobile/. No StyleSheet.create, no inline style objects, no raw hex values outside tailwind.config.js.
+- Zod-validate everything crossing a boundary.
+- Only EXPO_PUBLIC_-prefixed env vars reach the app, and they are inlined into the shipped bundle. - The Supabase publishable/anon key belongs there. The service_role key must never appear in mobile/ or web/ client code.
+- Never add a native module or permission without flagging it first — it costs a new binary and a store review cycle.
+
+
+## Expo 57
+
+Expo changes substantially between SDK's. Check the versioned docs at https://docs.expo.dev/versions/v57.0.0/ before writing Expo code rather than relying on older API memory.
