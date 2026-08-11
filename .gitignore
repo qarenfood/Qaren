@@ -1,0 +1,12 @@
+# Root-level ignores. Patterns here apply recursively to every subdirectory,
+# including web/ once Next.js lands in Week 4. Per-package ignores that only
+# make sense locally (Expo build output, Supabase .temp) stay in
+# mobile/.gitignore and supabase/.gitignore.
+
+# macOS
+.DS_Store
+
+# Environment / secrets
+.env
+.env.*
+!.env.example
