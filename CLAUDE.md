@@ -17,11 +17,15 @@ npm start              # expo start
 npm run ios            # or: android, web
 npm run typecheck      # tsc --noEmit
 npm run lint           # expo lint
+npm run test           # vitest run
+npm run test:watch     # vitest
 npm run types          # regenerate src/lib/database.types.ts from the LINKED Supabase project
 ```
 ship: eas build --profile preview · eas update --branch preview web/: npm run dev · npm run build (from Week 4)
 
-There is no test framework installed — no test runner, no test script, no test files. The check loop is `npm run typecheck && npm run lint`.
+The check loop is `npm run typecheck && npm run lint && npm run test`.
+
+Vitest covers `src/lib/compare/` only — pure TypeScript with no React Native imports, which is why a plain runner is enough. Config lives in `vitest.config.mts` (`.mts` because the package is CommonJS), and it declares the `@` alias separately: **Vitest does not read `paths` from `tsconfig.json`**, so an import that type-checks will still fail at runtime if the alias is missing. There is no component test setup — testing anything that imports React Native needs `jest-expo` or a RN-aware environment, deliberately not installed yet.
 
 Supabase (from the repo root):
 
@@ -41,6 +45,7 @@ Read `supabase/migrations/20260810120000_init_schema.sql` before touching the sc
 - Never edit a migration that has been pushed. Applied migrations are history. Add a new one: npx supabase migration new <name>.
 - **Entity tables vs observation tables.** Entities (`restaurants`, `items`, `listings`, `platforms`) hold stable identity. Observation tables (`price_observations`, `listing_observations`, `offer_observations`) are **append-only**: INSERT a new row with a fresh `captured_at`; never UPDATE or DELETE. The audit trail is the point.
 - **Read through the `current_*` views**, not the raw observation tables: `current_prices`, `current_listings`, `current_offers`. They are `security_invoker = on`, so RLS is evaluated as the calling user — keep that flag on any new view.
+- **Adding a column to a table does NOT add it to a view built with `select t.*`.** Postgres expands `*` at view-creation time. `current_offers` is defined that way, so any new `offers` column needs a `drop view` + `create view` migration or the app simply never sees it — silently, with no error. This already bit `offers.max_discount_fils` (see `20260812132330`). `create or replace view` is not enough when the new column lands mid-list.
 - **`items.canonical_key`** (lowercase-kebab, e.g. `chicken-shawarma-wrap`) is what makes the same dish equal across platforms. Every item needs one; retrofitting is painful.
 - **RLS**: catalogue tables are world-readable (anon included — onboarding precedes auth) and have **no insert policies on purpose**. Catalogue data is entered via Supabase Studio, which uses `service_role` and bypasses RLS. Don't "fix" the missing write policies. `user_profiles`/`user_subscriptions` are owner-scoped; `events`/`comparisons`/`click_outs` are insert-only (clients write, clients can't read back).
 - **Offers**: terms are identity. If an offer's value, min spend, or conditions change, that's a **new `offers` row** — never an update. An offer dies via an `offer_observations` row with `is_live = false`.
@@ -51,11 +56,13 @@ Read `supabase/migrations/20260810120000_init_schema.sql` before touching the sc
 
 ## Mobile app
 
-- Routes are files under `mobile/src/app/` (expo-router). `_layout.tsx` wraps everything in `ThemeProvider` + `AppTabs`; tabs are declared in `src/components/app-tabs.tsx` using `NativeTabs` from `expo-router/unstable-native-tabs`.
+The UI is currently a stub: `src/app/_layout.tsx` returns `<Stack />` and `src/app/index.tsx` renders one centered `<Text>`. There are no components, no theme module, and no tabs — the Expo starter was stripped in `b8f5a88`. Don't assume scaffolding exists; check first.
+
+- Routes are files under `mobile/src/app/` (expo-router).
 - Path aliases: `@/*` → `./src/*`, `@/assets/*` → `./assets/*`.
 - `typedRoutes` and `reactCompiler` are enabled in `app.json` — route strings are type-checked, and manual `useMemo`/`useCallback` is usually unnecessary.
-- Styling goes through `src/constants/theme.ts` (`Colors`, `Spacing`, `Fonts`, `BottomTabInset`, `MaxContentWidth`) and the `ThemedText` / `ThemedView` primitives, with `useTheme()` from `src/hooks/use-theme.ts`. Don't hardcode colors or spacing values.
-- Web-specific behavior goes in a `.web.tsx` / `.web.ts` sibling (`app-tabs.web.tsx`, `animated-icon.web.tsx`, `use-color-scheme.web.ts`), not in `Platform.OS` branches inside the native file.
+- Styling is NativeWind classes only. `tailwind.config.js` has an empty `theme.extend`, so no Qaren palette exists yet — define one there before building screens rather than reaching for stock Tailwind colors.
+- Web-specific behavior goes in a `.web.tsx` / `.web.ts` sibling, not in `Platform.OS` branches inside the native file.
 
 ## Stack 
 
@@ -64,7 +71,7 @@ TypeScript everywhere. mobile/: Expo + Expo Router + NativeWind + TanStack Query
 
 ## Conventions
 - All money in fils (integer). Percentages in basis points (500 = 5.00%). Never floats. Format only at render.
-- The comparison engine lives in mobile/src/lib/compare/ — pure functions, fully unit tested, no React Native or Supabase imports.
+- The comparison engine lives in mobile/src/lib/compare/ — pure functions, fully unit tested, no React Native or Supabase imports. That purity is enforced by `no-restricted-imports` in `eslint.config.js`, not just by convention. Rounding happens in exactly one place (`money.ts`'s `applyBps`, half-up); adding a second rounding site is how totals stop reconciling. Discounts are modelled as **modifiers targeting one bill component** (`item_subtotal` / `delivery_fee` / `service_fee`): same component competes, different components stack. `compare()` returns `recommended: PlatformQuote | null` — null means no platform can fulfil the basket, and that is a real state, not an error.
 - NativeWind classes only in mobile/. No StyleSheet.create, no inline style objects, no raw hex values outside tailwind.config.js.
 - Zod-validate everything crossing a boundary.
 - Only EXPO_PUBLIC_-prefixed env vars reach the app, and they are inlined into the shipped bundle. - The Supabase publishable/anon key belongs there. The service_role key must never appear in mobile/ or web/ client code.

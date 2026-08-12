@@ -15,4 +15,35 @@ module.exports = defineConfig([
       'src/lib/database.types.ts',
     ],
   },
+  {
+    // The comparison engine is pure: no React Native, no Supabase, no I/O.
+    // That is what lets it run under a plain test runner and what keeps the
+    // money logic testable without a simulator. Enforce it here rather than
+    // relying on memory — the rule is easy to break by reflex.
+    files: ['src/lib/compare/**/*.ts'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: [
+            {
+              name: 'react-native',
+              message: 'compare/ must stay pure — no React Native imports.',
+            },
+            {
+              name: '@supabase/supabase-js',
+              message: 'compare/ must stay pure — map rows to engine types in the adapter.',
+            },
+          ],
+          patterns: [
+            {
+              group: ['@/lib/database.types', '@/lib/supabase'],
+              message:
+                'compare/ defines its own input types; the adapter narrows DB rows into them.',
+            },
+          ],
+        },
+      ],
+    },
+  },
 ]);
