@@ -48,7 +48,8 @@
     "types": "cd .. && npx supabase gen types typescript --linked > mobile/src/lib/database.types.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "test:integration": "vitest run --config vitest.integration.config.mts"
   },
   "private": true
 }
