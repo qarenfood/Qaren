@@ -6,17 +6,17 @@ import type { Modifier } from './types';
 
 describe('reductionFor', () => {
   it('applies a percentage', () => {
-    expect(reductionFor(percentOff(2000), 8800)).toBe(1760);
+    expect(reductionFor(percentOff(2000), 10_000)).toBe(2000);
   });
 
   it('respects a cap that binds', () => {
-    // 50% of 10000 is 5000, but the programme caps the discount at 30 AED.
-    // Without max_discount_fils this returned 5000 and overstated the saving.
+    // 50% of 10000 is 5000, but the terms cap the discount at 3000. Without
+    // max_discount_fils this returned 5000 and overstated the saving.
     expect(reductionFor(percentOff(5000, { maxDiscountFils: 3000 }), 10_000)).toBe(3000);
   });
 
   it('ignores a cap that does not bind', () => {
-    expect(reductionFor(percentOff(2000, { maxDiscountFils: 2000 }), 8800)).toBe(1760);
+    expect(reductionFor(percentOff(2000, { maxDiscountFils: 5000 }), 10_000)).toBe(2000);
   });
 
   it('never reduces a component below zero', () => {
@@ -33,7 +33,7 @@ describe('reductionFor', () => {
   });
 
   it('free delivery removes the whole delivery fee', () => {
-    expect(reductionFor(freeDelivery(), 1300)).toBe(1300);
+    expect(reductionFor(freeDelivery(), 500)).toBe(500);
   });
 
   it('a service fee benefit worse than the platform rate saves nothing', () => {
@@ -52,7 +52,7 @@ describe('reductionFor', () => {
 
 describe('isEligible', () => {
   it('rejects when below min spend', () => {
-    expect(isEligible(percentOff(2000, { minSpendFils: 5000 }), 4400, false)).toBe(false);
+    expect(isEligible(percentOff(2000, { minSpendFils: 5000 }), 4999, false)).toBe(false);
   });
 
   it('accepts at exactly min spend', () => {
@@ -82,7 +82,7 @@ describe('bestModifierFor', () => {
   });
 
   it('ignores modifiers targeting a different component', () => {
-    const win = bestModifierFor('delivery_fee', [percentOff(5000)], 1300, 10_000, false);
+    const win = bestModifierFor('delivery_fee', [percentOff(5000)], 500, 10_000, false);
     expect(win).toBeNull();
   });
 

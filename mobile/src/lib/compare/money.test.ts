@@ -4,17 +4,17 @@ import { applyBps, capDiscount, clampToZero } from './money';
 
 describe('applyBps', () => {
   it.each([
-    // 4650 * 7% = 325.5 exactly — this is the case that pins the rounding rule.
-    // Half-up gives 326; floor would give 325; banker's would give 326 too but
-    // disagrees elsewhere. Change this expectation only by deciding to change
-    // the policy, never to make a failing test pass.
+    // The first two land exactly on .5, which is the only interesting case:
+    // 4650 * 7% = 325.5 and 1050 * 5% = 52.5. Half-up gives 326 and 53; floor
+    // would give 325 and 52. Change these expectations only by deciding to
+    // change the rounding policy, never to make a failing test pass.
     [4650, 700, 326],
-    [4400, 500, 220],
-    [8800, 2000, 1760],
-    [8400, 0, 0],
-    [0, 500, 0],
-    // 1050 * 5% = 52.5 — the other half-way case.
     [1050, 500, 53],
+    // The rest are exact, and exist to show the arithmetic is otherwise plain.
+    [10_000, 2000, 2000],
+    [1000, 1000, 100],
+    [1000, 0, 0],
+    [0, 500, 0],
   ])('applyBps(%i, %i) === %i', (amount, bps, expected) => {
     expect(applyBps(amount, bps)).toBe(expected);
   });
@@ -38,7 +38,7 @@ describe('capDiscount', () => {
   });
 
   it('leaves the discount alone when the cap does not bind', () => {
-    expect(capDiscount(1760, 2000)).toBe(1760);
+    expect(capDiscount(2000, 3000)).toBe(2000);
   });
 
   it('handles a cap of exactly the discount', () => {
