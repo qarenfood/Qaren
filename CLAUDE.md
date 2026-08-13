@@ -19,13 +19,16 @@ npm run typecheck      # tsc --noEmit
 npm run lint           # expo lint
 npm run test           # vitest run
 npm run test:watch     # vitest
+npm run test:integration  # live checks against the LINKED Supabase project
 npm run types          # regenerate src/lib/database.types.ts from the LINKED Supabase project
 ```
 ship: eas build --profile preview · eas update --branch preview web/: npm run dev · npm run build (from Week 4)
 
 The check loop is `npm run typecheck && npm run lint && npm run test`.
 
-Vitest covers `src/lib/compare/` only — pure TypeScript with no React Native imports, which is why a plain runner is enough. Config lives in `vitest.config.mts` (`.mts` because the package is CommonJS), and it declares the `@` alias separately: **Vitest does not read `paths` from `tsconfig.json`**, so an import that type-checks will still fail at runtime if the alias is missing. There is no component test setup — testing anything that imports React Native needs `jest-expo` or a RN-aware environment, deliberately not installed yet.
+Vitest covers `src/lib/compare/` and `src/lib/queries/` — pure TypeScript with no React Native imports, which is why a plain runner is enough. Config lives in `vitest.config.mts` (`.mts` because the package is CommonJS), and it declares the `@` alias separately: **Vitest does not read `paths` from `tsconfig.json`**, so an import that type-checks will still fail at runtime if the alias is missing. There is no component test setup — testing anything that imports React Native needs `jest-expo` or a RN-aware environment, deliberately not installed yet.
+
+Two suites, deliberately separate. `npm run test` is offline, deterministic, and uses fictional fixtures — engine numbers are chosen for legibility, not copied from the catalogue, so a Studio edit can never break it. `npm run test:integration` (config: `vitest.integration.config.mts`) hits the live project and asserts the seeded Al Mallah totals; it is **supposed** to fail when the catalogue changes, which is what makes it the drift detector. Note `*.integration.test.ts` also matches the default `include` glob, so it is explicitly excluded there — a new integration file needs no config change, but a differently-named one would leak into the offline run.
 
 Supabase (from the repo root):
 
@@ -72,6 +75,7 @@ TypeScript everywhere. mobile/: Expo + Expo Router + NativeWind + TanStack Query
 ## Conventions
 - All money in fils (integer). Percentages in basis points (500 = 5.00%). Never floats. Format only at render.
 - The comparison engine lives in mobile/src/lib/compare/ — pure functions, fully unit tested, no React Native or Supabase imports. That purity is enforced by `no-restricted-imports` in `eslint.config.js`, not just by convention. Rounding happens in exactly one place (`money.ts`'s `applyBps`, half-up); adding a second rounding site is how totals stop reconciling. Discounts are modelled as **modifiers targeting one bill component** (`item_subtotal` / `delivery_fee` / `service_fee`): same component competes, different components stack. `compare()` returns `recommended: PlatformQuote | null` — null means no platform can fulfil the basket, and that is a real state, not an error.
+- `src/lib/queries/` is the adapter layer, and the only place allowed to know both Supabase and the engine. `candidate-mapping.ts` is pure (row objects in, `PlatformCandidate[]` out) and unit-tested offline; `build-candidates.ts` does the fetching. Three rules encoded there, each guarding against quoting a platform cheaper than it really is: **additive fees (`delivery_fee_fils`, `service_fee_bps`) must be present or the platform is excluded**, while gates that only restrict (`min_order_fils`) default to permissive; **payment-bound offers are surfaced but never computed**, since whether they apply depends on how the user pays; and **`isFirstOrder` defaults to false**, because nothing in the schema records it. The adapter's `excluded` ("we lack the data") is a different type from the engine's `Ineligibility` ("this order can't be placed here") on purpose — they are different sentences to show a user.
 - NativeWind classes only in mobile/. No StyleSheet.create, no inline style objects, no raw hex values outside tailwind.config.js.
 - Zod-validate everything crossing a boundary.
 - Only EXPO_PUBLIC_-prefixed env vars reach the app, and they are inlined into the shipped bundle. - The Supabase publishable/anon key belongs there. The service_role key must never appear in mobile/ or web/ client code.
