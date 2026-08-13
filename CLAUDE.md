@@ -37,7 +37,9 @@ npx supabase db push   # apply new migrations to the linked project
 npx supabase migration new <name>
 ```
 
-After any migration, regenerate types from `mobile/` (`npm run types`). `mobile/src/lib/database.types.ts` is generated — never hand-edit it.
+After any migration, regenerate types from `mobile/` (`npm run types`). `mobile/src/lib/database.types.ts` is generated — never hand-edit it. That script redirects stdout into the file, so **never chain it after a command that can fail** — a failed `db push` writes its error message into the types file and wipes 900 lines.
+
+`supabase/seed.sql` is the development **fixture** — one restaurant across three platforms. It is not catalogue data (real content is curated in Studio and lives only in the database) and it is not a backup. It is a dependency of `npm run test:integration`, which looks the restaurant up by name and its items by `canonical_key`. Two things surprise people: **`db push` does not apply it** (that command runs migrations only; `config.toml` wires it into the local-only `db reset`, and this project has no local stack) so it is pasted into the Studio SQL editor by hand; and it is **destructive by design**, deleting and rebuilding its own rows so re-running leaves one copy rather than duplicating append-only observations. The delete is keyed on `notes = 'qaren:fixture'`, never on the restaurant name — that marker is what stops it from ever reaching a genuinely curated row, so don't widen it.
 
 ## Data model
 
