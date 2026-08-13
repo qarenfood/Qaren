@@ -379,6 +379,7 @@ export type Database = {
           first_order_only: boolean
           id: string
           listing_id: string | null
+          max_discount_fils: number | null
           min_spend_fils: number | null
           payment_method_bound: string | null
           platform_id: string
@@ -394,6 +395,7 @@ export type Database = {
           first_order_only?: boolean
           id?: string
           listing_id?: string | null
+          max_discount_fils?: number | null
           min_spend_fils?: number | null
           payment_method_bound?: string | null
           platform_id: string
@@ -409,6 +411,7 @@ export type Database = {
           first_order_only?: boolean
           id?: string
           listing_id?: string | null
+          max_discount_fils?: number | null
           min_spend_fils?: number | null
           payment_method_bound?: string | null
           platform_id?: string
@@ -565,29 +568,35 @@ export type Database = {
       }
       subscriptions: {
         Row: {
+          billing_period: string | null
           captured_at: string
           id: string
           is_active: boolean
           name: string
           platform_id: string
+          price_fils: number | null
           published_benefit_json: Json
           source_url: string
         }
         Insert: {
+          billing_period?: string | null
           captured_at?: string
           id?: string
           is_active?: boolean
           name: string
           platform_id: string
+          price_fils?: number | null
           published_benefit_json: Json
           source_url: string
         }
         Update: {
+          billing_period?: string | null
           captured_at?: string
           id?: string
           is_active?: boolean
           name?: string
           platform_id?: string
+          price_fils?: number | null
           published_benefit_json?: Json
           source_url?: string
         }
@@ -743,6 +752,7 @@ export type Database = {
           id: string | null
           last_seen_at: string | null
           listing_id: string | null
+          max_discount_fils: number | null
           min_spend_fils: number | null
           payment_method_bound: string | null
           platform_id: string | null
