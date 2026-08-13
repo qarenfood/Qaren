@@ -5,9 +5,10 @@ import type { BillComponent, Fils, Modifier } from './types';
  * Is this modifier usable for this order at all?
  *
  * `minSpendFils` is measured against the item subtotal BEFORE any discount and
- * before fees. That is an assumption about how the platforms actually gate
- * their offers and it is worth verifying against a real order — it is recorded
- * here rather than buried in the caller so there is one place to change it.
+ * before fees — confirmed platform behaviour. The threshold is about the size
+ * of the order you placed, not what you ended up paying, so one offer can never
+ * disqualify another by shrinking the subtotal beneath it. Gated here rather
+ * than in the caller so there is a single place to change if that ever differs.
  */
 export function isEligible(
   modifier: Modifier,

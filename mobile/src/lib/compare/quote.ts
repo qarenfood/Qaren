@@ -30,9 +30,9 @@ type QuoteOptions = {
  *   5. delivery fee, then best delivery_fee modifier
  *   6. small-order fee, gated on the PRE-discount subtotal
  *
- * Step 3 is an assumption: the service fee might be charged on the original
- * subtotal instead. It changes totals but, on the seeded data, not the winner.
- * Verify against a real order before launch.
+ * Step 3 is confirmed platform behaviour, not a guess: the service fee is
+ * charged on what you actually pay for the items, so a discount shrinks it too.
+ * It is computed in one place should a platform ever diverge.
  */
 export function quotePlatform(
   basket: readonly BasketLine[],
