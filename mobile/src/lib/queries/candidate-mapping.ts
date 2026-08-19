@@ -1,11 +1,11 @@
-import { parseBenefits } from '@/lib/compare';
+import { parseBenefits, savingFor } from '@/lib/compare';
 import type {
-  Fils,
+  DisplayOffer,
   Modifier,
+  OfferSaving,
   PlatformCandidate,
   PlatformFees,
   SubscriptionOffer,
-  UnmodelledOffer,
 } from '@/lib/compare';
 import type { Tables } from '@/lib/database.types';
 
@@ -23,7 +23,6 @@ import type { Tables } from '@/lib/database.types';
  */
 
 export type CurrentListingRow = Tables<'current_listings'>;
-export type CurrentPriceRow = Tables<'current_prices'>;
 export type CurrentOfferRow = Tables<'current_offers'>;
 export type SubscriptionRow = Tables<'subscriptions'>;
 
@@ -62,7 +61,6 @@ export type BuildResult = {
 export type MapCandidatesInput = {
   readonly listings: readonly ListingRow[];
   readonly currentListings: readonly CurrentListingRow[];
-  readonly currentPrices: readonly CurrentPriceRow[];
   readonly currentOffers: readonly CurrentOfferRow[];
   readonly subscriptions: readonly SubscriptionRow[];
   readonly heldSubscriptionIds: readonly string[];
@@ -98,8 +96,7 @@ export function mapCandidates(input: MapCandidatesInput): BuildResult {
       continue;
     }
 
-    const priceRows = input.currentPrices.filter((row) => row.listing_id === listing.id);
-    const offers = mapOffers(input.currentOffers, listing, warnings);
+    const offers = mapOffers(input.currentOffers, listing, fees.value, warnings);
     const subs = mapSubscriptions(
       input.subscriptions.filter((s) => s.platform_id === listing.platformId),
       input.heldSubscriptionIds,
@@ -112,15 +109,13 @@ export function mapCandidates(input: MapCandidatesInput): BuildResult {
       sortOrder: listing.sortOrder,
       listingAvailable: feeRow.is_available ?? true,
       fees: fees.value,
-      prices: mapPrices(priceRows),
+      offers: offers.display,
       offerModifiers: offers.modifiers,
-      unmodelledOffers: offers.unmodelled,
       heldSubscriptions: subs.held,
       availableSubscriptions: subs.available,
-      capturedAts: [
-        ...(feeRow.captured_at === null ? [] : [feeRow.captured_at]),
-        ...priceRows.flatMap((row) => (row.captured_at === null ? [] : [row.captured_at])),
-      ],
+      // Fee observations only, now that prices are gone. Each offer carries its
+      // own `lastSeenAt`, which is the freshness signal the user actually sees.
+      capturedAts: feeRow.captured_at === null ? [] : [feeRow.captured_at],
     });
   }
 
@@ -172,24 +167,24 @@ function mapFees(
   };
 }
 
-function mapPrices(rows: readonly CurrentPriceRow[]): ReadonlyMap<string, Fils | null> {
-  const prices = new Map<string, Fils | null>();
-  for (const row of rows) {
-    if (row.item_id === null) continue;
-    // An unavailable row and a null price mean the same thing to a customer:
-    // this platform will not sell you that dish today.
-    prices.set(row.item_id, row.is_available === false ? null : row.price_fils);
-  }
-  return prices;
-}
-
+/**
+ * Turn `current_offers` rows into what the screen shows and what the engine
+ * computes with.
+ *
+ * Two outputs from one pass, and the asymmetry is the point: EVERY in-scope
+ * row becomes a `DisplayOffer`, while only the rows whose arithmetic we model
+ * also become a `Modifier`. Under the basket engine an offer we could not
+ * compute was effectively invisible; here computability decides how much a
+ * card can say, never whether the card exists.
+ */
 function mapOffers(
   rows: readonly CurrentOfferRow[],
   listing: ListingRow,
+  fees: PlatformFees,
   warnings: string[],
-): { modifiers: Modifier[]; unmodelled: UnmodelledOffer[] } {
+): { modifiers: Modifier[]; display: DisplayOffer[] } {
   const modifiers: Modifier[] = [];
-  const unmodelled: UnmodelledOffer[] = [];
+  const display: DisplayOffer[] = [];
 
   for (const row of rows) {
     // A null listing_id means platform-wide; otherwise it must be this listing.
@@ -198,18 +193,34 @@ function mapOffers(
     if (row.id === null || row.type === null) continue;
 
     const offerId = row.id;
-    const label = row.terms_text;
-    const flag = (why: string) => {
-      unmodelled.push({ offerId, type: row.type ?? 'unknown', label });
-      if (why.length > 0) warnings.push(`${listing.platformSlug} offer ${offerId}: ${why}`);
+    const type = row.type;
+
+    const show = (saving: OfferSaving): void => {
+      display.push({
+        offerId,
+        type,
+        title: row.title,
+        value: row.value,
+        saving,
+        conditions: {
+          minSpendFils: row.min_spend_fils,
+          firstOrderOnly: row.first_order_only ?? false,
+          paymentMethodBound: row.payment_method_bound,
+        },
+        termsText: row.terms_text,
+        termsUrl: row.terms_url,
+        code: row.code,
+        endsAt: row.ends_at,
+        lastSeenAt: row.last_seen_at,
+      });
     };
 
     // A payment-bound offer ("Visa only") is real but conditional on how the
     // user pays, which the engine has no way to know. Computing it would
-    // overstate the saving for everyone else — so it is surfaced to the UI and
+    // overstate the saving for everyone else — so it is shown in full and
     // deliberately left out of the arithmetic.
     if (row.payment_method_bound !== null) {
-      flag('');
+      show({ kind: 'unknown', reason: 'payment_bound' });
       continue;
     }
 
@@ -217,19 +228,27 @@ function mapOffers(
       source: { kind: 'offer', offerId } as const,
       minSpendFils: row.min_spend_fils,
       firstOrderOnly: row.first_order_only ?? false,
-      label,
+      label: row.terms_text,
     };
 
-    switch (row.type) {
+    // Built first, then asked what it saves, so the saving shown on the card
+    // and the saving counted toward the platform total come from one function.
+    const model = (modifier: Modifier): void => {
+      modifiers.push(modifier);
+      show(savingFor(modifier, fees));
+    };
+
+    switch (type) {
       case 'percent_off':
         if (row.value === null) {
-          flag('percent_off with no value');
+          warnings.push(`${listing.platformSlug} offer ${offerId}: percent_off with no value`);
+          show({ kind: 'unknown', reason: 'not_modelled' });
           break;
         }
-        modifiers.push({
+        model({
           ...base,
           kind: 'percent_off',
-          target: 'item_subtotal',
+          target: 'order_value',
           bps: row.value,
           maxDiscountFils: row.max_discount_fils,
         });
@@ -237,30 +256,28 @@ function mapOffers(
 
       case 'flat_off':
         if (row.value === null) {
-          flag('flat_off with no value');
+          warnings.push(`${listing.platformSlug} offer ${offerId}: flat_off with no value`);
+          show({ kind: 'unknown', reason: 'not_modelled' });
           break;
         }
-        modifiers.push({
-          ...base,
-          kind: 'flat_off',
-          target: 'item_subtotal',
-          amountFils: row.value,
-        });
+        model({ ...base, kind: 'flat_off', target: 'order_value', amountFils: row.value });
         break;
 
       case 'free_delivery':
-        modifiers.push({ ...base, kind: 'free_delivery', target: 'delivery_fee' });
+        model({ ...base, kind: 'free_delivery', target: 'delivery_fee' });
         break;
 
-      // bogo needs item-level logic; `other` is by definition unmodelled. Both
-      // are shown to the user rather than silently dropped or guessed at.
+      // bogo needs item-level logic we no longer have; `other` is by definition
+      // unmodelled. Both still render — that is what the pivot bought — which
+      // is why offers.title matters: these have no value to derive a headline
+      // from and show blank without one.
       default:
-        flag('');
+        show({ kind: 'unknown', reason: 'not_modelled' });
         break;
     }
   }
 
-  return { modifiers, unmodelled };
+  return { modifiers, display };
 }
 
 function mapSubscriptions(

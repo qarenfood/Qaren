@@ -66,6 +66,17 @@ begin;
 -- started failing the moment the app logged its first comparison.
 delete from restaurants where notes = 'qaren:fixture';
 
+-- Listing-scoped offers cascade away with the listings above. A PLATFORM-WIDE
+-- offer does not: listing_id is null, so nothing links it to the restaurant and
+-- re-running the seed would leave a second copy. Keyed on source, which plays
+-- exactly the role notes plays for restaurants — a marker no curated row
+-- carries. Do not widen it to `source = 'seed'` or anything looser.
+--
+-- Safe only because comparisons.recommended_offer_id is ON DELETE SET NULL as
+-- of migration 20260819114500; under NO ACTION this failed as soon as the app
+-- logged one comparison against a seeded offer.
+delete from offers where source = 'qaren:fixture';
+
 -- ---------------------------------------------------------------------------
 -- 1. Restaurant
 -- ---------------------------------------------------------------------------
@@ -181,7 +192,7 @@ insert into offers (
   first_order_only, terms_text, source
 )
 select p.id, l.id, 'percent_off', 2000, 5000, 2000,
-       false, '20% off orders over 50 AED. Max discount 20 AED.', 'seed'
+       false, '20% off orders over 50 AED. Max discount 20 AED.', 'qaren:fixture'
 from listings l
 join platforms   p on p.id = l.platform_id
 join restaurants r on r.id = l.restaurant_id
@@ -193,7 +204,52 @@ insert into offers (
   first_order_only, terms_text, source
 )
 select p.id, l.id, 'free_delivery', null, 4000, null,
-       true, 'Free delivery on your first order over 40 AED.', 'seed'
+       true, 'Free delivery on your first order over 40 AED.', 'qaren:fixture'
+from listings l
+join platforms   p on p.id = l.platform_id
+join restaurants r on r.id = l.restaurant_id
+where p.slug = 'deliveroo' and r.notes = 'qaren:fixture';
+
+-- 6c. Keeta: buy-one-get-one. The engine models no arithmetic for bogo and
+--     never will, which is exactly why this row is here: under the basket model
+--     an uncomputable offer was invisible, and offers-only has to render it.
+--     Note the title — bogo has no value to derive a headline from, so without
+--     one this card shows blank.
+insert into offers (
+  platform_id, listing_id, type, value, min_spend_fils, max_discount_fils,
+  first_order_only, title, terms_text, source
+)
+select p.id, l.id, 'bogo', null, null, null,
+       false, 'Buy one, get one free',
+       'Buy any wrap and get a second of equal or lower value free.', 'qaren:fixture'
+from listings l
+join platforms   p on p.id = l.platform_id
+join restaurants r on r.id = l.restaurant_id
+where p.slug = 'keeta' and r.notes = 'qaren:fixture';
+
+-- 6d. Talabat: PLATFORM-WIDE (listing_id null) — not tied to Al Mallah, or to
+--     any restaurant. A restaurant's offer list is the union of its
+--     listing-scoped offers and these, so this row is what proves the union
+--     actually happens. It is also the row the delete at the top exists for.
+insert into offers (
+  platform_id, listing_id, type, value, min_spend_fils, max_discount_fils,
+  first_order_only, terms_text, source
+)
+select p.id, null, 'flat_off', 1500, 3000, null,
+       false, '15 AED off any order over 30 AED.', 'qaren:fixture'
+from platforms p
+where p.slug = 'talabat';
+
+-- 6e. Deliveroo: card-bound. Surfaced in full, never computed — whether it
+--     applies depends on how the user pays, and nothing in the schema records
+--     that. Under the basket model this was surfaced and then ignored; now
+--     surfacing IS the product.
+insert into offers (
+  platform_id, listing_id, type, value, min_spend_fils, max_discount_fils,
+  first_order_only, payment_method_bound, terms_text, source
+)
+select p.id, l.id, 'percent_off', 1500, null, 3000,
+       false, 'Visa', '15% off with Visa, up to 30 AED.', 'qaren:fixture'
 from listings l
 join platforms   p on p.id = l.platform_id
 join restaurants r on r.id = l.restaurant_id
@@ -205,24 +261,35 @@ where p.slug = 'deliveroo' and r.notes = 'qaren:fixture';
 -- current_offers is a lateral join onto the NEWEST observation, filtered by
 -- `where lo.is_live`. An offer with zero observation rows does not appear in
 -- the view at all — it looks like it silently vanished.
+--
+-- This used to join through listings to reach the fixture restaurant, which
+-- silently excluded platform-wide offers: listing_id is null, the join dropped
+-- them, and they never appeared in the view at all — the precise failure this
+-- section is annotated about. Selecting on the fixture marker instead covers
+-- both kinds.
 insert into offer_observations (offer_id, is_live, captured_by)
 select o.id, true, 'seed'
 from offers o
-join listings    l on l.id = o.listing_id
-join restaurants r on r.id = l.restaurant_id
-where r.notes = 'qaren:fixture';
+where o.source = 'qaren:fixture';
 
 commit;
 
 -- ---------------------------------------------------------------------------
 -- Verification — run after the transaction commits.
 -- ---------------------------------------------------------------------------
--- Expect exactly: 1 / 5 / 3 / 3 / 15 / 2 / 2, on the first run and on every
--- run after it. Different numbers on a second run mean the reset above failed.
+-- Expect exactly: 1 / 5 / 3 / 3 / 15 / 5 / 5, on the first run and on every
+-- run after it. Different numbers on a second run mean the reset above failed —
+-- and the offer counts are the ones to watch, since the platform-wide row in
+-- §6d is the one that does not cascade away on its own.
+--
+-- Five offers, one per case the app has to render: a capped percentage, a
+-- free delivery, a bogo, a platform-wide flat discount, and a card-bound one.
+-- The 5 items and 15 price_observations are leftovers of the basket model,
+-- kept only so the fixture still loads cleanly against the deprecated tables.
 --
 -- The real check is `npm run test:integration` from mobile/, which asserts the
--- totals this data produces (Keeta 4800, Talabat 5670, Deliveroo 6276). The
--- seed is verified by the suite it enables.
+-- offer set this data produces per platform. The seed is verified by the suite
+-- it enables.
 select 'restaurants' as t, count(*) from restaurants where notes = 'qaren:fixture'
 union all select 'items',                count(*) from items
 union all select 'listings',             count(*) from listings

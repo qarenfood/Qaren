@@ -1,101 +1,99 @@
 import { describe, expect, it } from 'vitest';
 
-import { freeDelivery, percentOff } from './fixtures';
-import { bestModifierFor, isEligible, reductionFor } from './modifiers';
+import { fees, flatOff, freeDelivery, percentOff } from './fixtures';
+import { bestExactSavingFils, reductionFor, savingFor } from './modifiers';
 import type { Modifier } from './types';
 
+const serviceFeeWaived: Modifier = {
+  kind: 'service_fee_waived',
+  target: 'service_fee',
+  source: { kind: 'subscription', subscriptionId: 'sub-1' },
+  minSpendFils: null,
+  firstOrderOnly: false,
+  label: null,
+};
+
 describe('reductionFor', () => {
-  it('applies a percentage', () => {
-    expect(reductionFor(percentOff(2000), 10_000)).toBe(2000);
+  it('takes a percentage of the component it is given', () => {
+    expect(reductionFor(percentOff(2000), 1000)).toBe(200);
   });
 
-  it('respects a cap that binds', () => {
-    // 50% of 10000 is 5000, but the terms cap the discount at 3000. Without
-    // max_discount_fils this returned 5000 and overstated the saving.
-    expect(reductionFor(percentOff(5000, { maxDiscountFils: 3000 }), 10_000)).toBe(3000);
+  it('applies the cap when it binds', () => {
+    expect(reductionFor(percentOff(5000, { maxDiscountFils: 300 }), 1000)).toBe(300);
   });
 
-  it('ignores a cap that does not bind', () => {
-    expect(reductionFor(percentOff(2000, { maxDiscountFils: 5000 }), 10_000)).toBe(2000);
+  it('leaves a cap that does not bind alone', () => {
+    expect(reductionFor(percentOff(1000, { maxDiscountFils: 300 }), 1000)).toBe(100);
   });
 
-  it('never reduces a component below zero', () => {
-    const flat: Modifier = {
-      kind: 'flat_off',
-      target: 'item_subtotal',
-      amountFils: 9999,
-      source: { kind: 'offer', offerId: 'o-flat' },
-      minSpendFils: null,
-      firstOrderOnly: false,
-      label: null,
-    };
-    expect(reductionFor(flat, 2000)).toBe(2000);
+  it('never removes more than the component is worth', () => {
+    // A 30 AED discount on a 20 AED fee removes 20, not 30.
+    expect(reductionFor(flatOff(3000), 2000)).toBe(2000);
   });
 
-  it('free delivery removes the whole delivery fee', () => {
-    expect(reductionFor(freeDelivery(), 500)).toBe(500);
-  });
-
-  it('a service fee benefit worse than the platform rate saves nothing', () => {
-    const worse: Modifier = {
-      kind: 'service_fee_reduced',
-      target: 'service_fee',
-      bps: 10_000,
-      source: { kind: 'subscription', subscriptionId: 's-1' },
-      minSpendFils: null,
-      firstOrderOnly: false,
-      label: null,
-    };
-    expect(reductionFor(worse, 300)).toBe(0);
+  it('removes the whole fee for free delivery', () => {
+    expect(reductionFor(freeDelivery(), 700)).toBe(700);
   });
 });
 
-describe('isEligible', () => {
-  it('rejects when below min spend', () => {
-    expect(isEligible(percentOff(2000, { minSpendFils: 5000 }), 4999, false)).toBe(false);
+describe('savingFor — what we can honestly claim', () => {
+  it('is exact for a flat discount: the offer states the number', () => {
+    expect(savingFor(flatOff(1250), fees())).toEqual({ kind: 'exact', fils: 1250 });
   });
 
-  it('accepts at exactly min spend', () => {
-    expect(isEligible(percentOff(2000, { minSpendFils: 5000 }), 5000, false)).toBe(true);
-  });
-
-  it('rejects a first-order-only offer on a repeat order', () => {
-    expect(isEligible(freeDelivery({ firstOrderOnly: true }), 9999, false)).toBe(false);
-  });
-
-  it('accepts a first-order-only offer on a first order', () => {
-    expect(isEligible(freeDelivery({ firstOrderOnly: true }), 9999, true)).toBe(true);
-  });
-});
-
-describe('bestModifierFor', () => {
-  it('picks the larger reduction when two target the same component', () => {
-    const promo = percentOff(2000, { source: { kind: 'offer', offerId: 'o-promo' } });
-    const perk = percentOff(5000, {
-      source: { kind: 'subscription', subscriptionId: 's-pro' },
+  it('is exact for free delivery: the fee is known from current_listings', () => {
+    expect(savingFor(freeDelivery(), fees({ deliveryFeeFils: 700 }))).toEqual({
+      kind: 'exact',
+      fils: 700,
     });
-
-    const win = bestModifierFor('item_subtotal', [promo, perk], 10_000, 10_000, false);
-
-    expect(win?.reductionFils).toBe(5000);
-    expect(win?.modifier.source).toEqual({ kind: 'subscription', subscriptionId: 's-pro' });
   });
 
-  it('ignores modifiers targeting a different component', () => {
-    const win = bestModifierFor('delivery_fee', [percentOff(5000)], 500, 10_000, false);
-    expect(win).toBeNull();
+  it('is a bound for a capped percentage — the cap is a ceiling, not a saving', () => {
+    expect(savingFor(percentOff(2000, { maxDiscountFils: 2000 }), fees())).toEqual({
+      kind: 'up_to',
+      fils: 2000,
+    });
   });
 
-  it('ignores ineligible modifiers even when they would be larger', () => {
-    const gated = percentOff(5000, { minSpendFils: 20_000 });
-    const open = percentOff(1000);
-
-    const win = bestModifierFor('item_subtotal', [gated, open], 10_000, 10_000, false);
-
-    expect(win?.reductionFils).toBe(1000);
+  it('is unknown for an uncapped percentage: a percentage of nothing is nothing', () => {
+    expect(savingFor(percentOff(2000), fees())).toEqual({
+      kind: 'unknown',
+      reason: 'no_order_value',
+    });
   });
 
-  it('returns null when nothing applies', () => {
-    expect(bestModifierFor('item_subtotal', [], 10_000, 10_000, false)).toBeNull();
+  it('is unknown for a service-fee benefit, which is a percentage of the order value', () => {
+    expect(savingFor(serviceFeeWaived, fees())).toEqual({
+      kind: 'unknown',
+      reason: 'no_order_value',
+    });
+  });
+});
+
+describe('bestExactSavingFils', () => {
+  it('stacks the best saving on each component', () => {
+    // Delivery and the order itself are different pockets.
+    expect(bestExactSavingFils([freeDelivery(), flatOff(300)], fees())).toBe(800);
+  });
+
+  it('does not stack within a component — the larger wins', () => {
+    expect(bestExactSavingFils([flatOff(300), flatOff(700)], fees())).toBe(700);
+  });
+
+  it('ignores savings it cannot pin down, however large they might be', () => {
+    // Summing a bound would overstate the total, which is the one direction of
+    // error this product cannot afford.
+    expect(bestExactSavingFils([flatOff(300), percentOff(9000, { maxDiscountFils: 5000 })], fees())).toBe(300);
+  });
+
+  it('returns null when nothing is computable, not zero', () => {
+    expect(bestExactSavingFils([percentOff(2000)], fees())).toBeNull();
+    expect(bestExactSavingFils([], fees())).toBeNull();
+  });
+
+  it('returns zero when a saving is genuinely worth nothing', () => {
+    // Free delivery where delivery was already free. "We cannot say" and
+    // "saves nothing" are different claims and must not collapse.
+    expect(bestExactSavingFils([freeDelivery()], fees({ deliveryFeeFils: 0 }))).toBe(0);
   });
 });

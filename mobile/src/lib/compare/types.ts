@@ -1,11 +1,14 @@
 /**
- * Input and output types for the comparison engine.
+ * The engine's own types.
  *
- * These are the engine's OWN types — deliberately not the generated Supabase
- * row types. The `current_*` views type every column as nullable (Postgres
- * cannot prove NOT NULL through a view), so consuming them directly would push
- * null-checks for structurally-never-null fields deep into the arithmetic.
- * The adapter narrows once, at the boundary; everything below it is total.
+ * Deliberately not the generated Supabase row types: those are nullable
+ * everywhere (Postgres cannot prove NOT NULL through a view) and they change
+ * shape whenever the schema does. An adapter in src/lib/queries/ narrows rows
+ * into these once, so the arithmetic below never handles a null it did not ask
+ * for.
+ *
+ * There is no basket and no order value. The app never learns what the user is
+ * ordering or what it costs, so nothing here may assume a subtotal exists.
  */
 
 /** Integer fils. 1 AED = 100 fils. Never a float. */
@@ -14,13 +17,16 @@ export type Fils = number;
 /** Basis points. 500 = 5.00%. */
 export type Bps = number;
 
-/** The four parts of a bill. Every discount targets exactly one of them. */
-export type BillComponent = 'item_subtotal' | 'delivery_fee' | 'service_fee';
-
-export type BasketLine = {
-  readonly itemId: string;
-  readonly qty: number;
-};
+/**
+ * The three parts of a bill a discount can target.
+ *
+ * `order_value` is what the user pays for the food itself. We do not know that
+ * number — that is the whole point of the offers-only model — which is exactly
+ * why `target` matters: it is what decides whether a saving is computable.
+ * A modifier targeting `delivery_fee` has a known base and yields an exact
+ * figure; one targeting `order_value` or `service_fee` does not.
+ */
+export type BillComponent = 'order_value' | 'delivery_fee' | 'service_fee';
 
 export type PlatformFees = {
   readonly deliveryFeeFils: Fils;
@@ -30,7 +36,7 @@ export type PlatformFees = {
   readonly smallOrderThresholdFils: Fils;
 };
 
-/** Where a discount came from. Kept so the UI can say *why* a price is low. */
+/** Where a discount came from. Kept so the UI can say *why* something is cheap. */
 export type ModifierSource =
   | { readonly kind: 'offer'; readonly offerId: string }
   | { readonly kind: 'subscription'; readonly subscriptionId: string };
@@ -44,21 +50,22 @@ type ModifierBase = {
 };
 
 /**
- * A discount, normalised so offers and subscription benefits are the same
- * shape. `target` is what makes by-component stacking expressible: two
- * modifiers on the same target compete, modifiers on different targets combine.
+ * A discount whose arithmetic we model, normalised so offers and subscription
+ * benefits are the same shape. `target` is what makes by-component stacking
+ * expressible: two modifiers on the same target compete, modifiers on
+ * different targets combine.
  */
 export type Modifier = ModifierBase &
   (
     | {
         readonly kind: 'percent_off';
-        readonly target: 'item_subtotal';
+        readonly target: 'order_value';
         readonly bps: Bps;
         readonly maxDiscountFils: Fils | null;
       }
     | {
         readonly kind: 'flat_off';
-        readonly target: 'item_subtotal';
+        readonly target: 'order_value';
         readonly amountFils: Fils;
       }
     | { readonly kind: 'free_delivery'; readonly target: 'delivery_fee' }
@@ -71,13 +78,64 @@ export type Modifier = ModifierBase &
   );
 
 /**
- * An offer whose arithmetic we deliberately do not model (bogo, other).
- * Surfaced to the UI so the user can see it exists; never silently guessed at.
+ * What an offer saves, to the precision we can honestly claim.
+ *
+ * Three answers, not two, because "we don't know" and "at most X" are
+ * different promises. A capped percentage cannot save more than its cap, which
+ * is a real and useful bound even with no order value; an uncapped one gives
+ * us nothing to say. Overstating a saving is the failure mode that costs
+ * trust, so the vaguer answer is always the safe one.
  */
-export type UnmodelledOffer = {
+export type OfferSaving =
+  | { readonly kind: 'exact'; readonly fils: Fils }
+  | { readonly kind: 'up_to'; readonly fils: Fils }
+  | {
+      readonly kind: 'unknown';
+      readonly reason: 'no_order_value' | 'not_modelled' | 'payment_bound';
+    };
+
+/**
+ * The strings attached to an offer.
+ *
+ * These are shown, never used to hide the offer. With no order value there is
+ * nothing to test `minSpendFils` against, and nothing in the schema records
+ * whether this is the user's first order — so filtering on either would just
+ * be guessing, and the old engine's guess silently hid every first-order
+ * offer that existed.
+ */
+export type OfferConditions = {
+  readonly minSpendFils: Fils | null;
+  readonly firstOrderOnly: boolean;
+  /** e.g. 'Visa'. Non-null means the saving is never computed. */
+  readonly paymentMethodBound: string | null;
+};
+
+/**
+ * Everything one offer card renders. The UI does no arithmetic of its own —
+ * recomputing any of this in a component would be a second implementation that
+ * could drift from the tested one.
+ */
+export type DisplayOffer = {
   readonly offerId: string;
+  /** percent_off | flat_off | free_delivery | bogo | other. */
   readonly type: string;
-  readonly label: string | null;
+  /**
+   * `offers.title`. Null for the three derivable types — the app formats those
+   * from type + value. Effectively required for bogo/other, which render blank
+   * without it.
+   */
+  readonly title: string | null;
+  /** bps for percent_off, fils for flat_off, null for the rest. */
+  readonly value: number | null;
+  readonly saving: OfferSaving;
+  readonly conditions: OfferConditions;
+  readonly termsText: string | null;
+  readonly termsUrl: string | null;
+  readonly code: string | null;
+  /** The platform's published expiry, if it printed one. */
+  readonly endsAt: string | null;
+  /** Freshness, and user-visible: a three-week-old sighting is a weaker claim. */
+  readonly lastSeenAt: string | null;
 };
 
 /** A subscription programme the user could hold, for upsell. */
@@ -92,16 +150,19 @@ export type SubscriptionOffer = {
 export type PlatformCandidate = {
   readonly platformId: string;
   readonly platformSlug: string;
-  /** Deterministic tiebreak when two platforms cost the same. */
+  /** Deterministic tiebreak when two platforms save the same. */
   readonly sortOrder: number;
   readonly listingAvailable: boolean;
   readonly fees: PlatformFees;
-  /** itemId -> price. `null` means the platform does not carry the item. */
-  readonly prices: ReadonlyMap<string, Fils | null>;
-  /** Modifiers from live promotional offers. */
+  /** Every live offer, computable or not. All of them render. */
+  readonly offers: readonly DisplayOffer[];
+  /**
+   * The computable subset of `offers`, as arithmetic. Same underlying rows;
+   * this is what the saving total is built from, while `offers` is what the
+   * screen shows.
+   */
   readonly offerModifiers: readonly Modifier[];
-  readonly unmodelledOffers: readonly UnmodelledOffer[];
-  /** Programmes the user HOLDS. Their benefits apply to the real quote. */
+  /** Programmes the user HOLDS. Their benefits count toward the saving. */
   readonly heldSubscriptions: readonly SubscriptionOffer[];
   /** Programmes the user does NOT hold. Used only for upsell counterfactuals. */
   readonly availableSubscriptions: readonly SubscriptionOffer[];
@@ -110,49 +171,13 @@ export type PlatformCandidate = {
 };
 
 export type CompareInput = {
-  readonly basket: readonly BasketLine[];
   readonly candidates: readonly PlatformCandidate[];
   /** Which app the user would have opened anyway. The counterfactual baseline. */
   readonly defaultPlatformId: string | null;
-  readonly isFirstOrder: boolean;
 };
 
-/** Why a platform cannot fulfil the basket at all. */
-export type Ineligibility =
-  | { readonly kind: 'item_not_carried'; readonly itemId: string }
-  | {
-      readonly kind: 'below_minimum';
-      readonly subtotalFils: Fils;
-      readonly minOrderFils: Fils;
-    }
-  | { readonly kind: 'listing_unavailable' };
-
-/** Which modifier won a given component, and what it saved. */
-export type AppliedModifier = {
-  readonly component: BillComponent;
-  readonly source: ModifierSource;
-  readonly label: string | null;
-  readonly reductionFils: Fils;
-};
-
-/**
- * Every component kept separately, not just the total: the comparison screen
- * renders the breakdown, and recomputing it in the UI would be a second
- * implementation of this arithmetic that could drift.
- */
-export type PlatformQuote = {
-  readonly platformId: string;
-  readonly platformSlug: string;
-  readonly itemSubtotalFils: Fils;
-  readonly discountFils: Fils;
-  readonly serviceFeeFils: Fils;
-  readonly deliveryFeeFils: Fils;
-  readonly smallOrderFeeFils: Fils;
-  readonly totalFils: Fils;
-  readonly appliedModifiers: readonly AppliedModifier[];
-  readonly unmodelledOffers: readonly UnmodelledOffer[];
-  readonly oldestCapturedAt: string | null;
-};
+/** Why a platform's offers cannot be acted on at all. */
+export type Ineligibility = { readonly kind: 'listing_unavailable' };
 
 export type IneligiblePlatform = {
   readonly platformId: string;
@@ -160,27 +185,51 @@ export type IneligiblePlatform = {
   readonly because: Ineligibility;
 };
 
-export type QuoteOutcome =
-  | { readonly status: 'eligible'; readonly quote: PlatformQuote }
-  | { readonly status: 'ineligible'; readonly ineligible: IneligiblePlatform };
+/**
+ * One platform's offers, with the saving we can stand behind.
+ *
+ * No total, and no order value. Adding real fees to a guessed subtotal would
+ * imply a precision this product does not have; `fees` is carried so the UI can
+ * show delivery and service as their own line, which is also what gives
+ * "free delivery" a number to cancel.
+ */
+export type PlatformOffers = {
+  readonly platformId: string;
+  readonly platformSlug: string;
+  readonly fees: PlatformFees;
+  readonly offers: readonly DisplayOffer[];
+  /**
+   * Exact savings only, summed across bill components. Null when nothing here
+   * is computable — which is different from zero, and must stay different.
+   */
+  readonly bestSavingFils: Fils | null;
+  readonly oldestCapturedAt: string | null;
+};
+
+export type PlatformOutcome =
+  | { readonly status: 'available'; readonly platform: PlatformOffers }
+  | { readonly status: 'unavailable'; readonly ineligible: IneligiblePlatform };
 
 /**
- * "You do not hold this subscription, and holding it would change this order."
+ * "You do not hold this subscription, and holding it would save you something."
  *
- * `savingOnThisOrderFils` is per-order and can legitimately be 0 — under
- * by-component stacking a benefit that loses to an existing promo on the same
- * component changes nothing. The zero is returned truthfully; suppressing it is
- * the UI's call. Any per-month figure needs an order-frequency assumption the
- * engine does not have and must not invent.
+ * Computed by re-running the same pure summary with one unheld programme added
+ * to the held set — no separate arithmetic, so upsell numbers can never drift
+ * from real ones.
+ *
+ * Only per-ORDER savings are computed. Any monthly figure needs an
+ * order-frequency assumption this engine does not have, and
+ * `subscriptionPriceFils` is nullable until the published price is captured —
+ * so "it pays for itself" is not a claim the engine makes.
  */
 export type UpsellOpportunity = {
   readonly platformId: string;
   readonly platformSlug: string;
   readonly subscriptionId: string;
   readonly subscriptionName: string;
-  readonly currentTotalFils: Fils;
-  readonly hypotheticalTotalFils: Fils;
-  readonly savingOnThisOrderFils: Fils;
+  readonly currentSavingFils: Fils;
+  readonly hypotheticalSavingFils: Fils;
+  readonly extraSavingFils: Fils;
   /** The strongest signal there is — for the user and for a partner pitch. */
   readonly wouldBecomeRecommended: boolean;
   readonly subscriptionPriceFils: Fils | null;
@@ -188,15 +237,15 @@ export type UpsellOpportunity = {
 };
 
 export type ComparisonResult = {
-  /** Cheapest first. Empty when nothing can fulfil the basket. */
-  readonly ranked: readonly PlatformQuote[];
+  /** Biggest computable saving first. Empty when no platform is available. */
+  readonly ranked: readonly PlatformOffers[];
   readonly ineligible: readonly IneligiblePlatform[];
-  /** `null` means NO platform can fulfil this basket. Callers must handle it. */
-  readonly recommended: PlatformQuote | null;
-  /** `null` when there is no default platform, or it could not be quoted. */
+  /** `null` means no platform has a live offer at all. Callers must handle it. */
+  readonly recommended: PlatformOffers | null;
+  /** `null` when there is no default platform, or it could not be summarised. */
   readonly savingsVsDefaultFils: Fils | null;
-  readonly defaultPlatformQuote: PlatformQuote | null;
+  readonly defaultPlatformOffers: PlatformOffers | null;
   readonly upsells: readonly UpsellOpportunity[];
-  /** Oldest observation behind any quote used. Drives the freshness badge. */
+  /** Oldest observation behind any platform shown. Drives the freshness badge. */
   readonly oldestCapturedAt: string | null;
 };
