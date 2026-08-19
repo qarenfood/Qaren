@@ -70,7 +70,7 @@ export function parseBenefits(subscriptionId: string, raw: unknown): ParseBenefi
         return {
           ...base,
           kind: 'percent_off',
-          target: 'item_subtotal',
+          target: 'order_value',
           bps: benefit.bps,
           maxDiscountFils: benefit.max_discount_fils,
         };
@@ -78,7 +78,7 @@ export function parseBenefits(subscriptionId: string, raw: unknown): ParseBenefi
         return {
           ...base,
           kind: 'flat_off',
-          target: 'item_subtotal',
+          target: 'order_value',
           amountFils: benefit.amount_fils,
         };
       case 'free_delivery':

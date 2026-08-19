@@ -96,11 +96,13 @@ export type Database = {
       }
       comparisons: {
         Row: {
-          basket: Json
+          basket: Json | null
           created_at: string
           default_platform_id: string | null
           id: string
           oldest_captured_at: string | null
+          order_value_fils: number | null
+          recommended_offer_id: string | null
           recommended_platform_id: string | null
           recommended_total_fils: number | null
           restaurant_id: string | null
@@ -109,11 +111,13 @@ export type Database = {
           user_id: string | null
         }
         Insert: {
-          basket: Json
+          basket?: Json | null
           created_at?: string
           default_platform_id?: string | null
           id?: string
           oldest_captured_at?: string | null
+          order_value_fils?: number | null
+          recommended_offer_id?: string | null
           recommended_platform_id?: string | null
           recommended_total_fils?: number | null
           restaurant_id?: string | null
@@ -122,11 +126,13 @@ export type Database = {
           user_id?: string | null
         }
         Update: {
-          basket?: Json
+          basket?: Json | null
           created_at?: string
           default_platform_id?: string | null
           id?: string
           oldest_captured_at?: string | null
+          order_value_fils?: number | null
+          recommended_offer_id?: string | null
           recommended_platform_id?: string | null
           recommended_total_fils?: number | null
           restaurant_id?: string | null
@@ -140,6 +146,20 @@ export type Database = {
             columns: ["default_platform_id"]
             isOneToOne: false
             referencedRelation: "platforms"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "comparisons_recommended_offer_id_fkey"
+            columns: ["recommended_offer_id"]
+            isOneToOne: false
+            referencedRelation: "current_offers"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "comparisons_recommended_offer_id_fkey"
+            columns: ["recommended_offer_id"]
+            isOneToOne: false
+            referencedRelation: "offers"
             referencedColumns: ["id"]
           },
           {
@@ -376,6 +396,7 @@ export type Database = {
         Row: {
           code: string | null
           created_at: string
+          ends_at: string | null
           first_order_only: boolean
           id: string
           listing_id: string | null
@@ -386,12 +407,14 @@ export type Database = {
           source: string | null
           terms_text: string | null
           terms_url: string | null
+          title: string | null
           type: string
           value: number | null
         }
         Insert: {
           code?: string | null
           created_at?: string
+          ends_at?: string | null
           first_order_only?: boolean
           id?: string
           listing_id?: string | null
@@ -402,12 +425,14 @@ export type Database = {
           source?: string | null
           terms_text?: string | null
           terms_url?: string | null
+          title?: string | null
           type: string
           value?: number | null
         }
         Update: {
           code?: string | null
           created_at?: string
+          ends_at?: string | null
           first_order_only?: boolean
           id?: string
           listing_id?: string | null
@@ -418,6 +443,7 @@ export type Database = {
           source?: string | null
           terms_text?: string | null
           terms_url?: string | null
+          title?: string | null
           type?: string
           value?: number | null
         }
@@ -748,6 +774,7 @@ export type Database = {
         Row: {
           code: string | null
           created_at: string | null
+          ends_at: string | null
           first_order_only: boolean | null
           id: string | null
           last_seen_at: string | null
@@ -759,6 +786,7 @@ export type Database = {
           source: string | null
           terms_text: string | null
           terms_url: string | null
+          title: string | null
           type: string | null
           value: number | null
         }

@@ -1,34 +1,13 @@
 import { applyBps, capDiscount } from './money';
-import type { BillComponent, Fils, Modifier } from './types';
+import type { BillComponent, Fils, Modifier, OfferSaving, PlatformFees } from './types';
 
 /**
- * Is this modifier usable for this order at all?
+ * How many fils this modifier removes from the component it targets, given
+ * that component's current value.
  *
- * `minSpendFils` is measured against the item subtotal BEFORE any discount and
- * before fees — confirmed platform behaviour. The threshold is about the size
- * of the order you placed, not what you ended up paying, so one offer can never
- * disqualify another by shrinking the subtotal beneath it. Gated here rather
- * than in the caller so there is a single place to change if that ever differs.
- */
-export function isEligible(
-  modifier: Modifier,
-  itemSubtotalFils: Fils,
-  isFirstOrder: boolean,
-): boolean {
-  if (modifier.firstOrderOnly && !isFirstOrder) return false;
-  if (modifier.minSpendFils !== null && itemSubtotalFils < modifier.minSpendFils) {
-    return false;
-  }
-  return true;
-}
-
-/**
- * How many fils this modifier removes from the component it targets.
- *
- * `componentFils` is the current value of that component — the item subtotal
- * for discounts, the delivery fee for free-delivery, the computed service fee
- * for service-fee benefits. The reduction can never exceed the component: an
- * AED 30 discount on an AED 20 subtotal removes 20, not 30.
+ * Only usable where we actually know that value — in practice the delivery
+ * fee. The reduction can never exceed the component: an AED 30 discount on an
+ * AED 20 fee removes 20, not 30.
  */
 export function reductionFor(modifier: Modifier, componentFils: Fils): Fils {
   const raw = rawReduction(modifier, componentFils);
@@ -53,42 +32,75 @@ function rawReduction(modifier: Modifier, componentFils: Fils): Fils {
   }
 }
 
-export type ModifierWin = {
-  readonly modifier: Modifier;
-  readonly reductionFils: Fils;
-};
+/**
+ * What this modifier saves, to the precision we can honestly claim.
+ *
+ * The single place the exact / bounded / unknown decision is made, so the rule
+ * cannot drift between the engine and the adapter. It turns entirely on
+ * whether the targeted component has a known value:
+ *
+ *   delivery_fee  — known from current_listings, so free delivery is exact.
+ *   order_value   — unknown by design. A flat amount is still exact (the offer
+ *                   states it outright); a percentage is not, though a cap
+ *                   bounds it.
+ *   service_fee   — a percentage OF the order value, so equally unknown.
+ */
+export function savingFor(modifier: Modifier, fees: PlatformFees): OfferSaving {
+  switch (modifier.kind) {
+    case 'flat_off':
+      return { kind: 'exact', fils: modifier.amountFils };
+
+    case 'free_delivery':
+      return { kind: 'exact', fils: reductionFor(modifier, fees.deliveryFeeFils) };
+
+    case 'percent_off':
+      // A capped percentage cannot save more than its cap. That bound is real
+      // and worth showing; an uncapped one leaves us nothing to say.
+      return modifier.maxDiscountFils === null
+        ? { kind: 'unknown', reason: 'no_order_value' }
+        : { kind: 'up_to', fils: modifier.maxDiscountFils };
+
+    case 'service_fee_waived':
+    case 'service_fee_reduced':
+      return { kind: 'unknown', reason: 'no_order_value' };
+  }
+}
+
+const COMPONENTS: readonly BillComponent[] = ['order_value', 'delivery_fee', 'service_fee'];
 
 /**
- * Pick the single best modifier for one component.
+ * The total saving we can stand behind across every component.
  *
  * Modifiers targeting the SAME component do not stack — a 50%-off subscription
- * benefit and a 20%-off promo do not both come off the subtotal; the better one
- * wins. Modifiers on DIFFERENT components do stack, which is handled by calling
- * this once per component. That split is what makes "your Talabat Pro free
- * delivery combines with this promo code" come out right.
+ * benefit and a 20%-off promo do not both come off; the better one wins.
+ * Modifiers on DIFFERENT components do stack, which is what makes "your
+ * Talabat Pro free delivery combines with this promo code" come out right. So:
+ * best per component, summed across components.
  *
- * Ties resolve to the first modifier in input order, which is deterministic
- * because the caller passes offers before subscription benefits.
+ * Only `exact` savings count. A bound cannot be summed without overstating the
+ * total, which is the one direction of error this product cannot afford.
+ *
+ * Returns null, not zero, when nothing here is computable — "we cannot say"
+ * and "saves nothing" are different claims and the UI renders them differently.
  */
-export function bestModifierFor(
-  component: BillComponent,
+export function bestExactSavingFils(
   modifiers: readonly Modifier[],
-  componentFils: Fils,
-  itemSubtotalFils: Fils,
-  isFirstOrder: boolean,
-): ModifierWin | null {
-  let winner: ModifierWin | null = null;
+  fees: PlatformFees,
+): Fils | null {
+  let total = 0;
+  let anyExact = false;
 
-  for (const modifier of modifiers) {
-    if (modifier.target !== component) continue;
-    if (!isEligible(modifier, itemSubtotalFils, isFirstOrder)) continue;
-
-    const reductionFils = reductionFor(modifier, componentFils);
-    if (reductionFils <= 0) continue;
-    if (winner === null || reductionFils > winner.reductionFils) {
-      winner = { modifier, reductionFils };
+  for (const component of COMPONENTS) {
+    let bestForComponent = 0;
+    for (const modifier of modifiers) {
+      if (modifier.target !== component) continue;
+      const saving = savingFor(modifier, fees);
+      if (saving.kind !== 'exact') continue;
+      anyExact = true;
+      if (saving.fils > bestForComponent) bestForComponent = saving.fils;
     }
+    total += bestForComponent;
   }
 
-  return winner;
+  return anyExact ? total : null;
 }

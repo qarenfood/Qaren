@@ -1,37 +1,33 @@
 /**
- * The comparison engine: which platform is cheapest for this basket, and why.
+ * The engine's public surface.
  *
- * Pure functions only — no React Native, no Supabase, no clock, no I/O. That
- * constraint is enforced by eslint (`no-restricted-imports` scoped to this
- * directory) and is what lets the whole module run under a plain test runner.
- *
- * Supabase rows are narrowed into these types by an adapter that lives OUTSIDE
- * this directory; nothing here knows the database exists.
+ * Everything here is pure: no React Native, no Supabase, no clock. That is
+ * enforced by `no-restricted-imports` in eslint.config.js, not just by
+ * convention — it is what lets this run under a plain test runner.
  */
-
 export { compare } from './engine';
-export { quotePlatform } from './quote';
+export { summarisePlatform } from './platform-offers';
 export { parseBenefits, publishedBenefitSchema } from './benefits';
 export { applyBps, capDiscount } from './money';
-export { bestModifierFor, isEligible, reductionFor } from './modifiers';
+export { bestExactSavingFils, reductionFor, savingFor } from './modifiers';
 
 export type {
-  AppliedModifier,
-  BasketLine,
   BillComponent,
   Bps,
   CompareInput,
   ComparisonResult,
+  DisplayOffer,
   Fils,
   IneligiblePlatform,
   Ineligibility,
   Modifier,
   ModifierSource,
+  OfferConditions,
+  OfferSaving,
   PlatformCandidate,
   PlatformFees,
-  PlatformQuote,
-  QuoteOutcome,
+  PlatformOffers,
+  PlatformOutcome,
   SubscriptionOffer,
-  UnmodelledOffer,
   UpsellOpportunity,
 } from './types';

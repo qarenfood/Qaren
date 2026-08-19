@@ -8,149 +8,144 @@ import { buildCandidates } from './build-candidates';
 /**
  * The first evidence that the engine and the database agree.
  *
- * Everything else in the suite is offline and deterministic: the engine is
- * tested against fictional numbers chosen for legibility, and the mapper
- * against hand-written rows. Neither proves the two halves fit together over
- * real data, which is exactly the gap this file closes.
+ * Everything else in the suite is offline and deterministic: the engine against
+ * fictional numbers chosen for legibility, the mapper against hand-written
+ * rows. Neither proves the two halves fit together over real data, which is
+ * exactly the gap this file closes.
  *
  * Run with `npm run test:integration`. It is excluded from `npm run test`
  * because it needs network and credentials.
  *
  * IT IS SUPPOSED TO FAIL when the seeded catalogue changes. That is not
- * brittleness — it is the drift detector for numbers the offline tests
- * deliberately stopped tracking.
+ * brittleness — it is the drift detector for the offer set the offline tests
+ * deliberately do not track.
+ *
+ * The fixture carries one offer per case the app has to render:
+ *
+ *   talabat    percent_off  2000bps, min 5000, cap 2000   listing-scoped
+ *   talabat    flat_off     1500 fils, min 3000           PLATFORM-WIDE
+ *   keeta      bogo         titled, no arithmetic         listing-scoped
+ *   deliveroo  free_delivery min 4000, first-order-only   listing-scoped
+ *   deliveroo  percent_off  1500bps, cap 3000, Visa-bound listing-scoped
  */
 
 const RESTAURANT = 'Al Mallah';
-const CHICKEN = 'chicken-shawarma-wrap';
-const HUMMUS = 'hummus-regular';
-const JUICE = 'fresh-juice-cocktail';
 
 let restaurantId: string;
-let itemIds: Record<string, string>;
 
 beforeAll(async () => {
-  const { data: restaurant, error: restaurantError } = await supabase
+  const { data: restaurant, error } = await supabase
     .from('restaurants')
     .select('id')
     .eq('name', RESTAURANT)
     .maybeSingle();
 
-  if (restaurantError) throw new Error(`restaurant lookup failed: ${restaurantError.message}`);
+  if (error) throw new Error(`restaurant lookup failed: ${error.message}`);
   if (restaurant === null) throw new Error(`no restaurant named ${RESTAURANT} — is it seeded?`);
   restaurantId = restaurant.id;
-
-  // Look ids up by canonical_key rather than hardcoding UUIDs, so re-seeding a
-  // database does not silently invalidate this file.
-  const { data: items, error: itemsError } = await supabase
-    .from('items')
-    .select('id, canonical_key')
-    .eq('restaurant_id', restaurantId);
-
-  if (itemsError) throw new Error(`item lookup failed: ${itemsError.message}`);
-  itemIds = Object.fromEntries((items ?? []).map((i) => [i.canonical_key, i.id]));
 });
 
-describe('buildCandidates + compare against live data', () => {
-  it('quotes all three seeded platforms with no data gaps', async () => {
-    const result = await buildCandidates(supabase, {
-      restaurantId,
-      itemIds: [itemIds[CHICKEN], itemIds[HUMMUS]],
-      userId: null,
-    });
+async function load() {
+  const result = await buildCandidates(supabase, { restaurantId, userId: null });
+  expect(result.error).toBeNull();
+  return result;
+}
 
-    expect(result.error).toBeNull();
-    expect(result.excluded).toEqual([]);
-    expect(result.warnings).toEqual([]);
-    expect(result.candidates.map((c) => c.platformSlug).sort()).toEqual([
+describe('buildCandidates + compare against live data', () => {
+  it('covers all three seeded platforms with no data gaps', async () => {
+    const { candidates, excluded, warnings } = await load();
+
+    expect(excluded).toEqual([]);
+    expect(warnings).toEqual([]);
+    expect(candidates.map((c) => c.platformSlug).sort()).toEqual([
       'deliveroo',
       'keeta',
       'talabat',
     ]);
   });
 
-  it('reproduces the expected totals for 2x chicken shawarma + 1x hummus', async () => {
-    const { candidates, error } = await buildCandidates(supabase, {
-      restaurantId,
-      itemIds: [itemIds[CHICKEN], itemIds[HUMMUS]],
-      userId: null,
-    });
-    expect(error).toBeNull();
+  it('surfaces the seeded offer set for each platform', async () => {
+    const { candidates } = await load();
 
-    const result = compare({
-      basket: [
-        { itemId: itemIds[CHICKEN], qty: 2 },
-        { itemId: itemIds[HUMMUS], qty: 1 },
-      ],
-      candidates,
-      defaultPlatformId:
-        candidates.find((c) => c.platformSlug === 'talabat')?.platformId ?? null,
-      isFirstOrder: false,
-    });
+    const byPlatform = Object.fromEntries(
+      candidates.map((c) => [c.platformSlug, c.offers.map((o) => o.type).sort()]),
+    );
 
-    expect(result.ranked.map((q) => [q.platformSlug, q.totalFils])).toEqual([
-      ['keeta', 4800],
-      ['talabat', 5670],
-      ['deliveroo', 6276],
+    // Talabat gets two: its own percentage AND the platform-wide flat discount.
+    // A restaurant's offer list is the union of listing-scoped and
+    // platform-wide, and this is the assertion that proves the union happens.
+    expect(byPlatform).toEqual({
+      talabat: ['flat_off', 'percent_off'],
+      keeta: ['bogo'],
+      deliveroo: ['free_delivery', 'percent_off'],
+    });
+  });
+
+  it('values each offer to the precision the data supports', async () => {
+    const { candidates } = await load();
+    const result = compare({ candidates, defaultPlatformId: null });
+
+    const savings = Object.fromEntries(
+      result.ranked.map((p) => [p.platformSlug, p.bestSavingFils]),
+    );
+
+    // Talabat: the capped 20% is only a bound and cannot be summed, so its
+    // total comes from the flat 15 AED alone.
+    // Deliveroo: free delivery is worth exactly the seeded 1300 delivery fee.
+    // Keeta: a bogo and nothing else — null, meaning "cannot say", not zero.
+    expect(savings).toEqual({ talabat: 1500, deliveroo: 1300, keeta: null });
+    expect(result.ranked.map((p) => p.platformSlug)).toEqual([
+      'talabat',
+      'deliveroo',
+      'keeta',
     ]);
-    expect(result.recommended?.platformSlug).toBe('keeta');
-    expect(result.savingsVsDefaultFils).toBe(870);
+    expect(result.recommended?.platformSlug).toBe('talabat');
   });
 
-  it('does not fire either seeded offer on this basket', async () => {
-    const { candidates } = await buildCandidates(supabase, {
-      restaurantId,
-      itemIds: [itemIds[CHICKEN], itemIds[HUMMUS]],
-      userId: null,
-    });
+  it('reports a capped percentage as a bound and an uncomputable one as unknown', async () => {
+    const { candidates } = await load();
 
-    const result = compare({
-      basket: [
-        { itemId: itemIds[CHICKEN], qty: 2 },
-        { itemId: itemIds[HUMMUS], qty: 1 },
-      ],
-      candidates,
-      defaultPlatformId: null,
-      isFirstOrder: false,
-    });
+    const talabat = candidates.find((c) => c.platformSlug === 'talabat');
+    const percent = talabat?.offers.find((o) => o.type === 'percent_off');
+    expect(percent?.saving).toEqual({ kind: 'up_to', fils: 2000 });
+    expect(percent?.conditions.minSpendFils).toBe(5000);
 
-    // Talabat's 20% needs a 5000-fil subtotal and this basket is 4400 there.
-    // Deliveroo's free delivery is first-order-only and isFirstOrder is false.
-    for (const quote of result.ranked) {
-      expect(quote.discountFils).toBe(0);
-      expect(quote.appliedModifiers).toEqual([]);
-    }
+    const keeta = candidates.find((c) => c.platformSlug === 'keeta');
+    expect(keeta?.offers[0]?.saving).toEqual({ kind: 'unknown', reason: 'not_modelled' });
+    // bogo has no value to derive a headline from — without offers.title this
+    // card renders blank, which is why the column exists.
+    expect(keeta?.offers[0]?.title).toBe('Buy one, get one free');
+    expect(keeta?.offerModifiers).toEqual([]);
   });
 
-  it("respects Talabat's capped discount once the basket clears its minimum spend", async () => {
-    const ids = [itemIds[CHICKEN], itemIds[HUMMUS], itemIds[JUICE]];
-    const { candidates } = await buildCandidates(supabase, {
-      restaurantId,
-      itemIds: ids,
-      userId: null,
-    });
+  it('surfaces the card-bound offer in full but never computes it', async () => {
+    const { candidates } = await load();
+    const deliveroo = candidates.find((c) => c.platformSlug === 'deliveroo');
 
-    const result = compare({
-      basket: [
-        { itemId: itemIds[CHICKEN], qty: 2 },
-        { itemId: itemIds[HUMMUS], qty: 1 },
-        { itemId: itemIds[JUICE], qty: 1 },
-      ],
-      candidates,
-      defaultPlatformId: null,
-      isFirstOrder: false,
-    });
+    const visa = deliveroo?.offers.find((o) => o.conditions.paymentMethodBound !== null);
+    expect(visa?.conditions.paymentMethodBound).toBe('Visa');
+    expect(visa?.saving).toEqual({ kind: 'unknown', reason: 'payment_bound' });
 
-    const talabat = result.ranked.find((q) => q.platformSlug === 'talabat');
-    // Subtotal 6600 clears the 5000 minimum. 20% is 1320, under the 2000 cap.
-    expect(talabat?.itemSubtotalFils).toBe(6600);
-    expect(talabat?.discountFils).toBe(1320);
+    // Only free_delivery is modelled; the Visa percentage never becomes one.
+    expect(deliveroo?.offerModifiers.map((m) => m.kind)).toEqual(['free_delivery']);
+  });
 
-    // Deliveroo does not carry the juice — the seeded null, arriving through
-    // the view, the mapper and the engine intact.
-    expect(result.ineligible.find((i) => i.platformSlug === 'deliveroo')?.because).toEqual({
-      kind: 'item_not_carried',
-      itemId: itemIds[JUICE],
+  it('carries conditions and freshness through the view, the mapper and the engine', async () => {
+    const { candidates } = await load();
+    const deliveroo = candidates.find((c) => c.platformSlug === 'deliveroo');
+    const freeDelivery = deliveroo?.offers.find((o) => o.type === 'free_delivery');
+
+    // First-order-only used to hide this offer entirely: nothing records whether
+    // this is a first order, the old engine defaulted that to false, and the
+    // offer silently vanished. Now it is shown with the condition attached.
+    expect(freeDelivery?.conditions).toEqual({
+      minSpendFils: 4000,
+      firstOrderOnly: true,
+      paymentMethodBound: null,
     });
+    // The freshness signal the user sees. Null would mean the offer reached the
+    // app with no sighting behind it, which current_offers should make impossible.
+    expect(freeDelivery?.lastSeenAt).not.toBeNull();
+    expect(freeDelivery?.endsAt).toBeNull();
   });
 });

@@ -4,7 +4,6 @@ import { mapCandidates } from './candidate-mapping';
 import type {
   CurrentListingRow,
   CurrentOfferRow,
-  CurrentPriceRow,
   ListingRow,
   MapCandidatesInput,
   SubscriptionRow,
@@ -44,23 +43,13 @@ function feeRow(over: Partial<CurrentListingRow> = {}): CurrentListingRow {
   };
 }
 
-function priceRow(over: Partial<CurrentPriceRow> = {}): CurrentPriceRow {
-  return {
-    listing_id: 'l-1',
-    item_id: 'i-1',
-    price_fils: 1000,
-    is_available: true,
-    captured_at: CAPTURED_AT,
-    ...over,
-  };
-}
-
 function offerRow(over: Partial<CurrentOfferRow> = {}): CurrentOfferRow {
   return {
     id: 'o-1',
     platform_id: 'p-1',
     listing_id: null,
     type: 'percent_off',
+    title: null,
     value: 2000,
     max_discount_fils: null,
     min_spend_fils: null,
@@ -69,6 +58,7 @@ function offerRow(over: Partial<CurrentOfferRow> = {}): CurrentOfferRow {
     code: null,
     terms_text: null,
     terms_url: null,
+    ends_at: null,
     source: null,
     created_at: CAPTURED_AT,
     last_seen_at: CAPTURED_AT,
@@ -95,7 +85,6 @@ function build(over: Partial<MapCandidatesInput> = {}) {
   return mapCandidates({
     listings: [listing()],
     currentListings: [feeRow()],
-    currentPrices: [priceRow()],
     currentOffers: [],
     subscriptions: [],
     heldSubscriptionIds: [],
@@ -179,49 +168,15 @@ describe('mapCandidates — fees', () => {
     const { candidates } = build({ currentListings: [feeRow({ is_available: false })] });
     expect(candidates[0]?.listingAvailable).toBe(false);
   });
-});
 
-describe('mapCandidates — prices', () => {
-  it('maps available prices by item id', () => {
+  it('collects the fee observation timestamp behind the candidate', () => {
     const { candidates } = build({
-      currentPrices: [priceRow({ item_id: 'i-1', price_fils: 1200 })],
+      currentListings: [feeRow({ captured_at: '2026-02-02T00:00:00.000Z' })],
     });
 
-    expect(candidates[0]?.prices.get('i-1')).toBe(1200);
-  });
-
-  it('maps an unavailable item to null, not to its last price', () => {
-    const { candidates } = build({
-      currentPrices: [priceRow({ item_id: 'i-1', price_fils: 900, is_available: false })],
-    });
-
-    // is_available false means the platform will not sell it today, whatever
-    // price the row happens to carry.
-    expect(candidates[0]?.prices.get('i-1')).toBeNull();
-  });
-
-  it('leaves an item absent when the platform has no row for it', () => {
-    const { candidates } = build({ currentPrices: [] });
-    expect(candidates[0]?.prices.has('i-1')).toBe(false);
-  });
-
-  it('only takes prices belonging to this listing', () => {
-    const { candidates } = build({
-      currentPrices: [priceRow({ listing_id: 'l-other', item_id: 'i-9', price_fils: 1 })],
-    });
-
-    expect(candidates[0]?.prices.has('i-9')).toBe(false);
-  });
-
-  it('collects every observation timestamp behind the candidate', () => {
-    const { candidates } = build({
-      currentPrices: [priceRow({ captured_at: '2026-02-02T00:00:00.000Z' })],
-    });
-
-    expect(candidates[0]?.capturedAts).toEqual([
-      CAPTURED_AT,
-      '2026-02-02T00:00:00.000Z',
-    ]);
+    // Fees are the only observation left behind a candidate now that prices are
+    // gone. Per-offer freshness rides on each offer's own lastSeenAt.
+    expect(candidates[0]?.capturedAts).toEqual(['2026-02-02T00:00:00.000Z']);
   });
 });
 
@@ -233,7 +188,7 @@ describe('mapCandidates — offers', () => {
 
     expect(candidates[0]?.offerModifiers[0]).toEqual({
       kind: 'percent_off',
-      target: 'item_subtotal',
+      target: 'order_value',
       bps: 2000,
       maxDiscountFils: 3000,
       minSpendFils: 500,
@@ -250,7 +205,7 @@ describe('mapCandidates — offers', () => {
 
     expect(candidates[0]?.offerModifiers[0]).toMatchObject({
       kind: 'flat_off',
-      target: 'item_subtotal',
+      target: 'order_value',
       amountFils: 750,
     });
   });
@@ -276,10 +231,12 @@ describe('mapCandidates — offers', () => {
     // know. Computing it would overstate the saving for everyone paying by
     // another method.
     expect(candidates[0]?.offerModifiers).toHaveLength(0);
-    expect(candidates[0]?.unmodelledOffers[0]).toEqual({
+    expect(candidates[0]?.offers[0]).toMatchObject({
       offerId: 'o-1',
       type: 'percent_off',
-      label: '10% with Visa',
+      termsText: '10% with Visa',
+      saving: { kind: 'unknown', reason: 'payment_bound' },
+      conditions: { paymentMethodBound: 'Visa' },
     });
   });
 
@@ -287,7 +244,11 @@ describe('mapCandidates — offers', () => {
     const { candidates } = build({ currentOffers: [offerRow({ type, value: null })] });
 
     expect(candidates[0]?.offerModifiers).toHaveLength(0);
-    expect(candidates[0]?.unmodelledOffers[0]?.type).toBe(type);
+    expect(candidates[0]?.offers[0]?.type).toBe(type);
+    expect(candidates[0]?.offers[0]?.saving).toEqual({
+      kind: 'unknown',
+      reason: 'not_modelled',
+    });
   });
 
   it.each([['percent_off'], ['flat_off']])(
@@ -298,7 +259,7 @@ describe('mapCandidates — offers', () => {
       });
 
       expect(candidates[0]?.offerModifiers).toHaveLength(0);
-      expect(candidates[0]?.unmodelledOffers).toHaveLength(1);
+      expect(candidates[0]?.offers).toHaveLength(1);
       expect(warnings[0]).toContain('no value');
     },
   );
@@ -409,7 +370,6 @@ describe('mapCandidates — multiple platforms', () => {
         listing({ id: 'l-2', platformId: 'p-2', platformSlug: 'beta', sortOrder: 2 }),
       ],
       currentListings: [feeRow({ listing_id: 'l-1' })],
-      currentPrices: [priceRow({ listing_id: 'l-1' })],
     });
 
     // A platform missing data does not suppress the ones that have it.

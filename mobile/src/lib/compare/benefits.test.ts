@@ -15,7 +15,7 @@ describe('parseBenefits', () => {
     if (!result.ok) return;
     expect(result.modifiers[0]).toEqual({
       kind: 'percent_off',
-      target: 'item_subtotal',
+      target: 'order_value',
       bps: 5000,
       maxDiscountFils: 3000,
       minSpendFils: 2000,

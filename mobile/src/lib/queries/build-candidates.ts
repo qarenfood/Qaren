@@ -20,7 +20,6 @@ import type { BuildResult, ListingRow } from './candidate-mapping';
 
 export type BuildCandidatesInput = {
   readonly restaurantId: string;
-  readonly itemIds: readonly string[];
   /** Null for anonymous sessions — onboarding precedes auth. */
   readonly userId: string | null;
 };
@@ -63,13 +62,10 @@ export async function buildCandidates(
   const platformIds = [...new Set(listings.map((l) => l.platformId))];
 
   // Independent reads, so issue them together rather than serially.
-  const [current, prices, offers, subscriptions, held] = await Promise.all([
+  const [current, offers, subscriptions, held] = await Promise.all([
     client.from('current_listings').select('*').in('listing_id', listingIds),
-    client
-      .from('current_prices')
-      .select('*')
-      .in('listing_id', listingIds)
-      .in('item_id', [...input.itemIds]),
+    // Keyed on platform only: a platform-wide offer (listing_id null) belongs to
+    // every listing on that platform, so mapOffers does the narrowing.
     client.from('current_offers').select('*').in('platform_id', platformIds),
     client
       .from('subscriptions')
@@ -81,7 +77,6 @@ export async function buildCandidates(
 
   const failure =
     current.error?.message ??
-    prices.error?.message ??
     offers.error?.message ??
     subscriptions.error?.message ??
     held.error;
@@ -91,7 +86,6 @@ export async function buildCandidates(
     ...mapCandidates({
       listings,
       currentListings: current.data ?? [],
-      currentPrices: prices.data ?? [],
       currentOffers: offers.data ?? [],
       subscriptions: subscriptions.data ?? [],
       heldSubscriptionIds: held.ids,
