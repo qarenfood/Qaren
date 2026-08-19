@@ -8,6 +8,29 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - `supabase/` — Supabase CLI project (`project_id = "qaren"`); schema lives entirely in `supabase/migrations/`.
 - `web/` — empty placeholder; a Next.js app is planned here (see the comment in the root `.gitignore`).
 
+## Product
+
+**Qaren compares offers and discounts across delivery platforms. It does not compare prices.**
+
+The user picks a restaurant (or browses platform-wide offers) and gives an approximate order value.
+The app shows, for each platform, the offers that are live right now, which platform's best offer
+nets the largest saving at that order value, and how recently each offer was seen.
+
+**There is no basket, no menu browser, and no per-item price comparison.** If a task appears to
+need one, the task has been misread — check here before building it. The app never asks the user
+what they are ordering, only roughly what it costs.
+
+The pivot away from basket comparison buys two things, and they change what "good" looks like:
+
+- **Every offer type is displayable.** The basket engine could only compute `percent_off`,
+  `flat_off`, and `free_delivery`; `bogo` and `other` were surfaced as `UnmodelledOffer` and got no
+  further. Offers-only shows all five. Computability is now a presentation detail — a computed
+  saving is a nice-to-have next to the offer, not a filter for whether the offer appears at all.
+- **Payment-bound offers are first-class.** `offers.payment_method_bound` rows ("Visa only") were
+  previously surfaced but never computed. Surfacing *is* the product now, so they render like any
+  other offer. They are still never computed: whether a card offer applies depends on how the user
+  pays, and nothing in the schema records that.
+
 ## Commands
 
 All npm scripts run from `mobile/`:
@@ -28,7 +51,7 @@ The check loop is `npm run typecheck && npm run lint && npm run test`.
 
 Vitest covers `src/lib/compare/` and `src/lib/queries/` — pure TypeScript with no React Native imports, which is why a plain runner is enough. Config lives in `vitest.config.mts` (`.mts` because the package is CommonJS), and it declares the `@` alias separately: **Vitest does not read `paths` from `tsconfig.json`**, so an import that type-checks will still fail at runtime if the alias is missing. There is no component test setup — testing anything that imports React Native needs `jest-expo` or a RN-aware environment, deliberately not installed yet.
 
-Two suites, deliberately separate. `npm run test` is offline, deterministic, and uses fictional fixtures — engine numbers are chosen for legibility, not copied from the catalogue, so a Studio edit can never break it. `npm run test:integration` (config: `vitest.integration.config.mts`) hits the live project and asserts the seeded Al Mallah totals; it is **supposed** to fail when the catalogue changes, which is what makes it the drift detector. Note `*.integration.test.ts` also matches the default `include` glob, so it is explicitly excluded there — a new integration file needs no config change, but a differently-named one would leak into the offline run.
+Two suites, deliberately separate. `npm run test` is offline, deterministic, and uses fictional fixtures — engine numbers are chosen for legibility, not copied from the catalogue, so a Studio edit can never break it. `npm run test:integration` (config: `vitest.integration.config.mts`) hits the live project and asserts against the seeded fixture; it is **supposed** to fail when the catalogue changes, which is what makes it the drift detector. Its four current assertions in `build-candidates.integration.test.ts` are basket-total based (they check ranked totals of 4800/5670/6276 for a two-item basket) and will be rewritten to assert the seeded *offer set* per platform. Note `*.integration.test.ts` also matches the default `include` glob, so it is explicitly excluded there — a new integration file needs no config change, but a differently-named one would leak into the offline run.
 
 Supabase (from the repo root):
 
@@ -39,29 +62,51 @@ npx supabase migration new <name>
 
 After any migration, regenerate types from `mobile/` (`npm run types`). `mobile/src/lib/database.types.ts` is generated — never hand-edit it. That script redirects stdout into the file, so **never chain it after a command that can fail** — a failed `db push` writes its error message into the types file and wipes 900 lines.
 
-`supabase/seed.sql` is the development **fixture** — one restaurant across three platforms. It is not catalogue data (real content is curated in Studio and lives only in the database) and it is not a backup. It is a dependency of `npm run test:integration`, which looks the restaurant up by name and its items by `canonical_key`. Two things surprise people: **`db push` does not apply it** (that command runs migrations only; `config.toml` wires it into the local-only `db reset`, and this project has no local stack) so it is pasted into the Studio SQL editor by hand; and it is **destructive by design**, deleting and rebuilding its own rows so re-running leaves one copy rather than duplicating append-only observations. The delete is keyed on `notes = 'qaren:fixture'`, never on the restaurant name — that marker is what stops it from ever reaching a genuinely curated row, so don't widen it.
+`supabase/seed.sql` is the development **fixture** — one restaurant (`Al Mallah`) across three platforms, carrying **two offers and their two `offer_observations` rows**: a Talabat `percent_off` (2000 bps, 5000 fils min spend, 2000 fils cap) and a Deliveroo `free_delivery` (4000 fils min spend, first-order-only). Those offers, plus the three `listing_observations` rows that give each platform its fees, are the part that matters now. It also seeds 5 items and 15 `price_observations` — leftovers of the deprecated basket model, kept only so the fixture still loads cleanly. It is not catalogue data (real content is curated in Studio and lives only in the database) and it is not a backup. Two things surprise people: **`db push` does not apply it** (that command runs migrations only; `config.toml` wires it into the local-only `db reset`, and this project has no local stack) so it is pasted into the Studio SQL editor by hand; and it is **destructive by design**, deleting and rebuilding its own rows so re-running leaves one copy rather than duplicating append-only observations. The delete is keyed on `notes = 'qaren:fixture'`, never on the restaurant name — that marker is what stops it from ever reaching a genuinely curated row, so don't widen it.
 
 ## Data model
 
 Read `supabase/migrations/20260810120000_init_schema.sql` before touching the schema or writing queries; it documents the reasoning. The invariants:
 
+**Offers — the core of the product:**
+
+- **`offers` is the primary table.** Terms are identity. If an offer's value, min spend, cap, or conditions change, that is a **new `offers` row** — never an update.
+- **Offers carry no start or expiry date.** Liveness comes only from `offer_observations.is_live`, and an offer dies via a new observation row with `is_live = false`. `current_offers.last_seen_at` is therefore the freshness signal, and in an offers-only app it is **user-visible**: an offer last seen three weeks ago is not the same claim as one seen this morning. Surface the age; don't quietly present stale offers as current.
+- **An offer with zero `offer_observations` rows is invisible.** It never appears in `current_offers`, no matter how correct the `offers` row is. This is the most common curation mistake — `supabase/seed.sql` §7 is annotated "NOT OPTIONAL" for exactly this reason.
+- **`offers.listing_id` is nullable**: `null` means platform-wide, a value means scoped to one restaurant×platform pairing. Both must render, and a restaurant's offer list is the union of the two.
+- `offers.type` is one of `percent_off`, `flat_off`, `free_delivery`, `bogo`, `other` (checked constraint). `value` is bps for `percent_off` and fils for `flat_off`, and is null for the rest. `max_discount_fils` caps a percentage; nearly every real percent offer has one, and ignoring it overstates the discount.
+- **Adding a column to a table does NOT add it to a view built with `select t.*`.** Postgres expands `*` at view-creation time. `current_offers` is defined that way, so any new `offers` column needs a `drop view` + `create view` migration (with `security_invoker = on` restored) or the app simply never sees it — silently, with no error. This already bit `offers.max_discount_fils` (see `20260812132330`). `create or replace view` is not enough when the new column lands mid-list. This trap is now the single most dangerous one in the schema, because `offers` is the table most likely to grow columns.
+
+**General:**
+
 - **Money is integer fils** (1 AED = 100 fils). Percentages are integer basis points (`500` = 5.00%). Never floats.
 - Schema changes only via migration files. Never through the Supabase Studio UI. The UI silently desyncs the database from supabase/migrations/, which is the only reproducible record of the schema.
 - Never edit a migration that has been pushed. Applied migrations are history. Add a new one: npx supabase migration new <name>.
-- **Entity tables vs observation tables.** Entities (`restaurants`, `items`, `listings`, `platforms`) hold stable identity. Observation tables (`price_observations`, `listing_observations`, `offer_observations`) are **append-only**: INSERT a new row with a fresh `captured_at`; never UPDATE or DELETE. The audit trail is the point.
-- **Read through the `current_*` views**, not the raw observation tables: `current_prices`, `current_listings`, `current_offers`. They are `security_invoker = on`, so RLS is evaluated as the calling user — keep that flag on any new view.
-- **Adding a column to a table does NOT add it to a view built with `select t.*`.** Postgres expands `*` at view-creation time. `current_offers` is defined that way, so any new `offers` column needs a `drop view` + `create view` migration or the app simply never sees it — silently, with no error. This already bit `offers.max_discount_fils` (see `20260812132330`). `create or replace view` is not enough when the new column lands mid-list.
-- **`items.canonical_key`** (lowercase-kebab, e.g. `chicken-shawarma-wrap`) is what makes the same dish equal across platforms. Every item needs one; retrofitting is painful.
+- **Entity tables vs observation tables.** Entities (`restaurants`, `platforms`, `listings`, `offers`) hold stable identity. Observation tables (`offer_observations`, `listing_observations`) are **append-only**: INSERT a new row with a fresh `captured_at`; never UPDATE or DELETE. The audit trail is the point.
+- **Read through the `current_*` views**, not the raw observation tables: `current_offers`, `current_listings`. They are `security_invoker = on`, so RLS is evaluated as the calling user — keep that flag on any new view.
+- `listings` (restaurant×platform) and `listing_observations` / `current_listings` stay **live**: fee data is what makes `free_delivery` mean a number, and what lets the app show the real cost of ordering alongside the offer.
 - **RLS**: catalogue tables are world-readable (anon included — onboarding precedes auth) and have **no insert policies on purpose**. Catalogue data is entered via Supabase Studio, which uses `service_role` and bypasses RLS. Don't "fix" the missing write policies. `user_profiles`/`user_subscriptions` are owner-scoped; `events`/`comparisons`/`click_outs` are insert-only (clients write, clients can't read back).
-- **Offers**: terms are identity. If an offer's value, min spend, or conditions change, that's a **new `offers` row** — never an update. An offer dies via an `offer_observations` row with `is_live = false`.
 - **`click_outs` is logged before the redirect fires** — analytics must not depend on the deep link succeeding.
 - `comparisons` stores the counterfactual (`default_platform_id`, `recommended_platform_id`, `savings_vs_default_fils`, `oldest_captured_at`) as first-class columns, not buried in jsonb. Keep it that way.
 - After any db push, run npm run types in mobile/. Stale generated types fail silently.
-- `@supabase/supabase-js` is not yet a dependency — no client is wired up in the app.
+- The Supabase client is wired up in `mobile/src/lib/supabase.ts` (`@supabase/supabase-js`, typed with `<Database>`, `persistSession: false` since there is no auth and no AsyncStorage yet). Import it from there; don't call `createClient` a second time. Dropping the `<Database>` type argument still compiles and returns `any` from every query, silently.
+
+### Deprecated (basket model)
+
+These still exist in Postgres and their data is preserved. **Write no new queries against them, and don't extend them.**
+
+- `items` — the menu. Its `canonical_key` column (lowercase-kebab, e.g. `chicken-shawarma-wrap`) existed to make the same dish equal across platforms; nothing compares dishes any more.
+- `price_observations` and the `current_prices` view — per-item, per-listing prices.
+- `comparisons.basket` (jsonb `[{item_id, qty}]`) and `comparisons.recommended_total_fils` — shaped for basket totals. The rest of `comparisons` is still live.
+- In `mobile/`: `mapPrices` and the `CurrentPriceRow` type in `src/lib/queries/candidate-mapping.ts`, `BuildCandidatesInput.itemIds` in `build-candidates.ts`, and the `BasketLine` / `PlatformCandidate.prices` / `PlatformQuote.itemSubtotalFils` surface in `src/lib/compare/types.ts`.
+
+They are **not dropped**. Dropping them is a separate, deliberate migration to be decided later — not a licence to start using them again in the meantime.
 
 ## Mobile app
 
-The UI is currently a stub: `src/app/_layout.tsx` returns `<Stack />` and `src/app/index.tsx` renders one centered `<Text>`. There are no components, no theme module, and no tabs — the Expo starter was stripped in `b8f5a88`. Don't assume scaffolding exists; check first.
+The UI is currently a stub: `src/app/_layout.tsx` returns `<Stack />` and `src/app/index.tsx` renders one centered `<Text>`. There are no components, no theme module, and no tabs — the Expo starter was stripped in `b8f5a88`. Don't assume scaffolding exists; check first. Nothing in the UI has ever rendered a basket, so the pivot costs no shipped screens.
+
+The offers-only flow needs roughly three screens: a restaurant (or platform) picker, an order-value input, and an offers list grouped by platform with each offer's freshness and a click-out to the platform. Build that, not a menu browser.
 
 - Routes are files under `mobile/src/app/` (expo-router).
 - Path aliases: `@/*` → `./src/*`, `@/assets/*` → `./assets/*`.
@@ -76,8 +121,9 @@ TypeScript everywhere. mobile/: Expo + Expo Router + NativeWind + TanStack Query
 
 ## Conventions
 - All money in fils (integer). Percentages in basis points (500 = 5.00%). Never floats. Format only at render.
-- The comparison engine lives in mobile/src/lib/compare/ — pure functions, fully unit tested, no React Native or Supabase imports. That purity is enforced by `no-restricted-imports` in `eslint.config.js`, not just by convention. Rounding happens in exactly one place (`money.ts`'s `applyBps`, half-up); adding a second rounding site is how totals stop reconciling. Discounts are modelled as **modifiers targeting one bill component** (`item_subtotal` / `delivery_fee` / `service_fee`): same component competes, different components stack. `compare()` returns `recommended: PlatformQuote | null` — null means no platform can fulfil the basket, and that is a real state, not an error.
-- `src/lib/queries/` is the adapter layer, and the only place allowed to know both Supabase and the engine. `candidate-mapping.ts` is pure (row objects in, `PlatformCandidate[]` out) and unit-tested offline; `build-candidates.ts` does the fetching. Three rules encoded there, each guarding against quoting a platform cheaper than it really is: **additive fees (`delivery_fee_fils`, `service_fee_bps`) must be present or the platform is excluded**, while gates that only restrict (`min_order_fils`) default to permissive; **payment-bound offers are surfaced but never computed**, since whether they apply depends on how the user pays; and **`isFirstOrder` defaults to false**, because nothing in the schema records it. The adapter's `excluded` ("we lack the data") is a different type from the engine's `Ineligibility` ("this order can't be placed here") on purpose — they are different sentences to show a user.
+- The comparison engine lives in mobile/src/lib/compare/ — pure functions, fully unit tested, no React Native or Supabase imports. That purity is enforced by `no-restricted-imports` in `eslint.config.js`, not just by convention. Its input is **offers plus the user's estimated order value**, never a basket. Rounding happens in exactly one place (`money.ts`'s `applyBps`, half-up); adding a second rounding site is how numbers stop reconciling. Discounts are modelled as **modifiers targeting one bill component** (`item_subtotal` / `delivery_fee` / `service_fee`): same component competes, different components stack. **Sharp edge:** `item_subtotal` is the one item-era name left in `types.ts` — `percent_off` and `flat_off` hard-code `target: 'item_subtotal'`, and `isEligible` measures `min_spend_fils` against it. In the offers-only model that component *is* the estimated order value; treat the name as legacy, not as a menu subtotal. `compare()` returns `recommended: PlatformQuote | null` — null means no platform has a live offer that applies at this order value, and that is a real state, not an error.
+- **Not yet implemented:** `quote.ts`, `engine.ts`, and `upsell.ts` still take a `BasketLine[]` and look up per-item prices, and `engine.test.ts` still asserts basket totals. That is the old shape awaiting the rewrite — don't read it as the target design, and don't extend it.
+- `src/lib/queries/` is the adapter layer, and the only place allowed to know both Supabase and the engine. `candidate-mapping.ts` is pure (row objects in, `PlatformCandidate[]` out) and unit-tested offline; `build-candidates.ts` does the fetching. Its live reads are `listings` (with embedded `platforms`), `current_listings`, `current_offers`, `subscriptions`, and `user_subscriptions` — note `current_offers` is keyed on `platform_id` and never on items, which is why the offers path needed no reshaping. Rules encoded there: **additive fees (`delivery_fee_fils`, `service_fee_bps`) must be present or the platform is excluded from ranking** — but its offers are still listed, because "we can't compute the saving" is not "we can't show the offer"; gates that only restrict (`min_order_fils`) default to permissive; **payment-bound offers are surfaced but never computed**, since whether they apply depends on how the user pays; and **`isFirstOrder` defaults to false**, because nothing in the schema records it. The adapter's `excluded` ("we lack the data") is a different type from the engine's `Ineligibility` ("this order can't be placed here") on purpose — they are different sentences to show a user.
 - NativeWind classes only in mobile/. No StyleSheet.create, no inline style objects, no raw hex values outside tailwind.config.js.
 - Zod-validate everything crossing a boundary.
 - Only EXPO_PUBLIC_-prefixed env vars reach the app, and they are inlined into the shipped bundle. - The Supabase publishable/anon key belongs there. The service_role key must never appear in mobile/ or web/ client code.
