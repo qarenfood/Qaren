@@ -12,9 +12,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 **Qaren compares offers and discounts across delivery platforms. It does not compare prices.**
 
-The user picks a restaurant (or browses platform-wide offers) and gives an approximate order value.
-The app shows, for each platform, the offers that are live right now, which platform's best offer
-nets the largest saving at that order value, and how recently each offer was seen.
+The user searches or browses for a restaurant
+The app shows, for each platform, the offers that are live right now, which
+platform's best offer
 
 **There is no basket, no menu browser, and no per-item price comparison.** If a task appears to
 need one, the task has been misread — check here before building it. The app never asks the user
