@@ -6,7 +6,7 @@ Qaren was meant to answer one question for people in the UAE: *which delivery ap
  
 We stopped after looking into the legal and terms-of-service risk of collecting offer data from the delivery platforms. The code is published as a portfolio project.
  
-Built by Abdullah Shahin and [co-founder's name]. Parts of the code were written with Claude Code; see [AI-assisted development](#ai-assisted-development).
+Built by Abdullah Shahin and Ahmed Abdelhady. Parts of the code were written with Claude Code; see [AI-assisted development](#ai-assisted-development).
  
 ## What's here
  
